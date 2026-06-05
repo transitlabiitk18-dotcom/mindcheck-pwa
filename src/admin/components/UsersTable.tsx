@@ -6,7 +6,8 @@ interface Props {
 
 function fmt(d: any): string {
   if (!d) return '—';
-  const date = d instanceof Date ? d : new Date(d);
+  // Handle Firestore Timestamp objects
+  const date = d?.toDate ? d.toDate() : d instanceof Date ? d : new Date(d);
   return isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
