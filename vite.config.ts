@@ -127,6 +127,12 @@ export default defineConfig({
     target: 'es2020',
     outDir: 'dist',
     chunkSizeWarningLimit: 2000,
+    rollupOptions: {
+      input: {
+        main:      'index.html',
+        dashboard: 'dashboard/index.html',
+      },
+    },
   },
   server: {
     port: 3000,
