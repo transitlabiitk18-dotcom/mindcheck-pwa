@@ -104,20 +104,22 @@ export function AdminDashboard({ user, onSignOut }: Props) {
         </div>
 
         {/* Nav tabs */}
-        <div className="max-w-7xl mx-auto px-6 flex gap-1 border-t border-[#ece5de]">
-          {(['overview', 'notifications', 'activity', 'users'] as Tab[]).map(t => (
-            <button
-              key={t}
-              onClick={() => setActiveTab(t)}
-              className={`px-4 py-2.5 text-sm font-semibold capitalize transition-colors ${
-                activeTab === t
-                  ? 'text-[#ffb757] border-b-2 border-[#ffb757]'
-                  : 'text-[#8d654c]/50 hover:text-[#8d654c]'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
+        <div className="max-w-7xl mx-auto px-6 pb-3 border-t border-[#ece5de] pt-3">
+          <div className="inline-flex gap-1 bg-[#ece5de]/60 rounded-xl p-1">
+            {(['overview', 'notifications', 'activity', 'users'] as Tab[]).map(t => (
+              <button
+                key={t}
+                onClick={() => setActiveTab(t)}
+                className={`px-4 py-2 text-sm font-semibold capitalize rounded-lg transition-all ${
+                  activeTab === t
+                    ? 'bg-[#ffb757] text-white shadow-sm'
+                    : 'text-[#8d654c]/60 hover:text-[#8d654c] hover:bg-white/40'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
