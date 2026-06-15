@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react';
 import { db, collection, getDocs, query, where } from '../firebase-admin';
 
+export interface UserSubmission {
+  uid: string;
+  date: string;
+  total_score: number;
+  severity_label: string;
+  individual_question_scores: number[];
+}
+
 export interface DashboardMetrics {
   // 1.1 User Base
   totalUsers: number;
@@ -19,6 +27,20 @@ export interface DashboardMetrics {
   // Check-ins
   guidedCompleted: number;
   individualCompleted: number;
+  // Questionnaires
+  questionnaireCompletions: Record<string, number>;
+  questionnaireSeverity: Record<string, Record<string, number>>;
+  questionnaireMeanScore: Record<string, number>;
+  questionnaireItemMeans: Record<string, number[]>;
+  questionnaireSubmissions: Record<string, UserSubmission[]>;
+  // Games
+  gamesPlayed: Record<string, number>;
+  gameMeans: Record<string, Record<string, number>>;
+  // Journal & EMA
+  journalTotal: number;
+  journalWrittenGuided: number;
+  emaSessions: number;
+  emaByTimeSlot: Record<string, number>;
   // Users list
   users: UserRecord[];
   loading: boolean;
@@ -54,6 +76,17 @@ const EMPTY: DashboardMetrics = {
   consentSources: {},
   guidedCompleted: 0,
   individualCompleted: 0,
+  questionnaireCompletions: {},
+  questionnaireSeverity: {},
+  questionnaireMeanScore: {},
+  questionnaireItemMeans: {},
+  questionnaireSubmissions: {},
+  gamesPlayed: {},
+  gameMeans: {},
+  journalTotal: 0,
+  journalWrittenGuided: 0,
+  emaSessions: 0,
+  emaByTimeSlot: {},
   users: [],
   loading: true,
   error: null,
@@ -84,13 +117,32 @@ export function useMetrics(fromDate?: string) {
       let guidedCompleted = 0;
       let individualCompleted = 0;
 
+      // Questionnaire accumulators
+      const questionnaireCompletions: Record<string, number> = {};
+      const questionnaireSeverity: Record<string, Record<string, number>> = {};
+      const questionnaireScoreSum: Record<string, number> = {};
+      const questionnaireScoreCount: Record<string, number> = {};
+      const questionnaireItemSums: Record<string, number[]> = {};
+      const questionnaireItemCounts: Record<string, number[]> = {};
+      const questionnaireSubmissions: Record<string, UserSubmission[]> = {};
+
+      // Game accumulators
+      const gamesPlayed: Record<string, number> = {};
+      const gameSums: Record<string, Record<string, number>> = {};
+      const gameCounts: Record<string, number> = {};
+
+      // Journal & EMA accumulators
+      let journalTotal = 0;
+      let journalWrittenGuided = 0;
+      let emaSessions = 0;
+      const emaByTimeSlot: Record<string, number> = {};
+
       const activityFetches: Promise<void>[] = [];
 
       for (const userDoc of usersSnap.docs) {
         const data = userDoc.data();
         const consentAt = data.cloudSyncConsentAt?.toDate?.();
 
-        // Filter by date if provided
         if (fromDate && consentAt) {
           if (consentAt < new Date(fromDate + 'T00:00:00Z')) continue;
         }
@@ -117,9 +169,11 @@ export function useMetrics(fromDate?: string) {
         const time = data.notificationPrefs?.timePreference;
         if (time) notifTimePreference[time] = (notifTimePreference[time] ?? 0) + 1;
 
-        // Fetch activity subcollection
+        const uid = userDoc.id;
+
+        // Activity subcollection
         activityFetches.push(
-          getDocs(collection(db, 'users', userDoc.id, 'activity')).then(actSnap => {
+          getDocs(collection(db, 'users', uid, 'activity')).then(actSnap => {
             for (const actDoc of actSnap.docs) {
               const a = actDoc.data();
               const date = a.date ?? '';
@@ -139,9 +193,131 @@ export function useMetrics(fromDate?: string) {
             }
           }).catch(() => undefined)
         );
+
+        // Questionnaires subcollection
+        activityFetches.push(
+          getDocs(collection(db, 'users', uid, 'questionnaires')).then(snap => {
+            for (const d of snap.docs) {
+              const q = d.data();
+              const qt = q.questionnaire_type as string;
+              if (!qt) continue;
+
+              questionnaireCompletions[qt] = (questionnaireCompletions[qt] ?? 0) + 1;
+
+              const sev = q.severity_label as string;
+              if (sev) {
+                if (!questionnaireSeverity[qt]) questionnaireSeverity[qt] = {};
+                questionnaireSeverity[qt][sev] = (questionnaireSeverity[qt][sev] ?? 0) + 1;
+              }
+
+              if (typeof q.total_score === 'number') {
+                questionnaireScoreSum[qt] = (questionnaireScoreSum[qt] ?? 0) + q.total_score;
+                questionnaireScoreCount[qt] = (questionnaireScoreCount[qt] ?? 0) + 1;
+              }
+
+              if (Array.isArray(q.individual_question_scores)) {
+                if (!questionnaireItemSums[qt]) questionnaireItemSums[qt] = [];
+                if (!questionnaireItemCounts[qt]) questionnaireItemCounts[qt] = [];
+                (q.individual_question_scores as number[]).forEach((score, i) => {
+                  questionnaireItemSums[qt][i] = (questionnaireItemSums[qt][i] ?? 0) + score;
+                  questionnaireItemCounts[qt][i] = (questionnaireItemCounts[qt][i] ?? 0) + 1;
+                });
+              }
+
+              // Raw submission for user table — date from doc ID (original check-in timestamp)
+              const lastDash = d.id.lastIndexOf('-');
+              const tsStr = lastDash > 0 ? d.id.slice(0, lastDash) : '';
+              const dateStr = tsStr && /^\d+$/.test(tsStr)
+                ? new Date(parseInt(tsStr)).toISOString().slice(0, 10)
+                : (q._ts?.toDate?.()?.toISOString?.()?.slice(0, 10) ?? '');
+              if (!questionnaireSubmissions[qt]) questionnaireSubmissions[qt] = [];
+              questionnaireSubmissions[qt].push({
+                uid,
+                date: dateStr,
+                total_score: typeof q.total_score === 'number' ? q.total_score : 0,
+                severity_label: q.severity_label ?? '',
+                individual_question_scores: Array.isArray(q.individual_question_scores)
+                  ? q.individual_question_scores
+                  : [],
+              });
+            }
+          }).catch(() => undefined)
+        );
+
+        // Games subcollection
+        activityFetches.push(
+          getDocs(collection(db, 'users', uid, 'games')).then(snap => {
+            for (const d of snap.docs) {
+              const g = d.data();
+              const gt = g.game_type as string;
+              if (!gt || !g.played) continue;
+
+              gamesPlayed[gt] = (gamesPlayed[gt] ?? 0) + 1;
+              gameCounts[gt] = (gameCounts[gt] ?? 0) + 1;
+
+              const m = g.metrics ?? {};
+              if (!gameSums[gt]) gameSums[gt] = {};
+              for (const [k, v] of Object.entries(m)) {
+                if (typeof v === 'number') {
+                  gameSums[gt][k] = (gameSums[gt][k] ?? 0) + v;
+                }
+              }
+            }
+          }).catch(() => undefined)
+        );
+
+        // Journal subcollection
+        activityFetches.push(
+          getDocs(collection(db, 'users', uid, 'journal')).then(snap => {
+            journalTotal += snap.size;
+            for (const d of snap.docs) {
+              const j = d.data();
+              if (j.checkin_type === 'guided') journalWrittenGuided++;
+            }
+          }).catch(() => undefined)
+        );
+
+        // Daylogs (EMA) subcollection
+        activityFetches.push(
+          getDocs(collection(db, 'users', uid, 'daylogs')).then(snap => {
+            emaSessions += snap.size;
+            for (const d of snap.docs) {
+              const dl = d.data();
+              const slot = (dl.time_of_day as string) ?? 'unknown';
+              emaByTimeSlot[slot] = (emaByTimeSlot[slot] ?? 0) + 1;
+            }
+          }).catch(() => undefined)
+        );
       }
 
       await Promise.allSettled(activityFetches);
+
+      // Compute questionnaire means
+      const questionnaireMeanScore: Record<string, number> = {};
+      for (const qt of Object.keys(questionnaireScoreSum)) {
+        const count = questionnaireScoreCount[qt] ?? 0;
+        if (count > 0) questionnaireMeanScore[qt] = questionnaireScoreSum[qt] / count;
+      }
+
+      const questionnaireItemMeans: Record<string, number[]> = {};
+      for (const qt of Object.keys(questionnaireItemSums)) {
+        questionnaireItemMeans[qt] = questionnaireItemSums[qt].map((sum, i) => {
+          const c = questionnaireItemCounts[qt]?.[i] ?? 0;
+          return c > 0 ? sum / c : 0;
+        });
+      }
+
+      // Compute game means
+      const gameMeans: Record<string, Record<string, number>> = {};
+      for (const gt of Object.keys(gameSums)) {
+        const count = gameCounts[gt] ?? 0;
+        if (count > 0) {
+          gameMeans[gt] = {};
+          for (const [k, v] of Object.entries(gameSums[gt])) {
+            gameMeans[gt][k] = v / count;
+          }
+        }
+      }
 
       setMetrics({
         totalUsers: users.length,
@@ -156,6 +332,17 @@ export function useMetrics(fromDate?: string) {
         consentSources,
         guidedCompleted,
         individualCompleted,
+        questionnaireCompletions,
+        questionnaireSeverity,
+        questionnaireMeanScore,
+        questionnaireItemMeans,
+        questionnaireSubmissions,
+        gamesPlayed,
+        gameMeans,
+        journalTotal,
+        journalWrittenGuided,
+        emaSessions,
+        emaByTimeSlot,
         users,
         loading: false,
         error: null,

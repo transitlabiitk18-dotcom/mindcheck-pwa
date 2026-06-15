@@ -19,6 +19,14 @@ npm-debug.log*
 # Firebase
 .firebase/
 firebase-debug.log
+firebase-service-account.json
+
+# Exports
+exports/
+
+# Dashboard Vercel output
+.vercel-dashboard/output/
+.vercel-dashboard/.vercel/
 
 # OS
 .DS_Store
