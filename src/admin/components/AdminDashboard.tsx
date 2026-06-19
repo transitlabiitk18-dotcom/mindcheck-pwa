@@ -130,11 +130,21 @@ export function AdminDashboard({ user, onSignOut }: Props) {
   const [qtSubTab, setQtSubTab] = useState<QtKey>('phq9');
   const [expandedUids, setExpandedUids] = useState<Set<string>>(new Set());
   const [qtSeverityFilter, setQtSeverityFilter] = useState('');
+  const [qtFromDate, setQtFromDate] = useState('');
+  const [qtToDate, setQtToDate] = useState('');
+  const [qtMinScore, setQtMinScore] = useState('');
+  const [qtMaxScore, setQtMaxScore] = useState('');
+  const [qtSortBy, setQtSortBy] = useState('score_desc');
 
   const switchQtSubTab = (tab: QtKey) => {
     setQtSubTab(tab);
     setExpandedUids(new Set());
     setQtSeverityFilter('');
+    setQtFromDate('');
+    setQtToDate('');
+    setQtMinScore('');
+    setQtMaxScore('');
+    setQtSortBy('score_desc');
   };
 
   const toggleUid = (uid: string) => {
@@ -161,20 +171,75 @@ export function AdminDashboard({ user, onSignOut }: Props) {
     return entries.reduce((a, b) => b[1] > a[1] ? b : a)[0];
   };
 
+  const filterSubs = (subs: UserSubmission[]) =>
+    subs.filter(s => {
+      if (qtSeverityFilter && s.severity_label !== qtSeverityFilter) return false;
+      if (qtFromDate && s.date < qtFromDate) return false;
+      if (qtToDate && s.date > qtToDate) return false;
+      if (qtMinScore !== '' && s.total_score < Number(qtMinScore)) return false;
+      if (qtMaxScore !== '' && s.total_score > Number(qtMaxScore)) return false;
+      return true;
+    });
+
   const buildUserRows = (qt: QtKey) => {
-    const subs = metrics.questionnaireSubmissions[qt] ?? [];
+    const filtered = filterSubs(metrics.questionnaireSubmissions[qt] ?? []);
     const byUid: Record<string, UserSubmission[]> = {};
-    for (const s of subs) {
+    for (const s of filtered) {
       if (!byUid[s.uid]) byUid[s.uid] = [];
       byUid[s.uid].push(s);
     }
-    return Object.entries(byUid)
-      .map(([uid, userSubs]) => {
-        const sorted = [...userSubs].sort((a, b) => b.date.localeCompare(a.date));
-        return { uid, submissions: sorted, latestScore: sorted[0].total_score, latestSeverity: sorted[0].severity_label };
-      })
-      .filter(row => !qtSeverityFilter || row.latestSeverity === qtSeverityFilter)
-      .sort((a, b) => b.latestScore - a.latestScore);
+    const rows = Object.entries(byUid).map(([uid, userSubs]) => {
+      const sorted = [...userSubs].sort((a, b) => b.date.localeCompare(a.date));
+      return { uid, submissions: sorted, latestScore: sorted[0].total_score, latestSeverity: sorted[0].severity_label };
+    });
+    switch (qtSortBy) {
+      case 'score_asc':      return rows.sort((a, b) => a.latestScore - b.latestScore);
+      case 'date_desc':      return rows.sort((a, b) => b.submissions[0].date.localeCompare(a.submissions[0].date));
+      case 'date_asc':       return rows.sort((a, b) => a.submissions[0].date.localeCompare(b.submissions[0].date));
+      case 'checkins_desc':  return rows.sort((a, b) => b.submissions.length - a.submissions.length);
+      case 'checkins_asc':   return rows.sort((a, b) => a.submissions.length - b.submissions.length);
+      default:               return rows.sort((a, b) => b.latestScore - a.latestScore);
+    }
+  };
+
+  const exportCSV = (qt: QtKey) => {
+    const n = QT_N_ITEMS[qt];
+    const subs = filterSubs(metrics.questionnaireSubmissions[qt] ?? []);
+
+    // Sort by UID then date ascending so each user's submissions are grouped chronologically
+    const sorted = [...subs].sort((a, b) =>
+      a.uid !== b.uid ? a.uid.localeCompare(b.uid) : a.date.localeCompare(b.date)
+    );
+
+    // Count total submissions per UID
+    const totalByUid: Record<string, number> = {};
+    for (const s of sorted) totalByUid[s.uid] = (totalByUid[s.uid] ?? 0) + 1;
+
+    // Track per-UID sequential check-in number
+    const checkinNumByUid: Record<string, number> = {};
+    const rows = sorted.map(s => {
+      checkinNumByUid[s.uid] = (checkinNumByUid[s.uid] ?? 0) + 1;
+      return [
+        s.uid,
+        String(checkinNumByUid[s.uid]),
+        String(totalByUid[s.uid]),
+        s.date,
+        s.total_score,
+        s.severity_label,
+        ...s.individual_question_scores.slice(0, n).map(String),
+      ];
+    });
+
+    const headers = ['UID', 'Check-in #', 'Total Check-ins', 'Date', 'Total Score', 'Severity', ...Array.from({ length: n }, (_, i) => `Q${i + 1}`)];
+    const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${qt}_submissions_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -419,35 +484,103 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                 <VerticalBars bars={itemBars} title={`Per-Question Mean Scores (0–${itemMax})`} />
               </div>
 
-              {/* Row 3 — User table */}
+              {/* Row 3 — Filters + table */}
               <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
-                <div className="p-5 border-b border-[#ece5de] flex items-center justify-between">
+                {/* Filter bar */}
+                <div className="p-4 border-b border-[#ece5de] flex flex-wrap items-end gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">From</label>
+                    <input
+                      type="date"
+                      value={qtFromDate}
+                      onChange={e => setQtFromDate(e.target.value)}
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">To</label>
+                    <input
+                      type="date"
+                      value={qtToDate}
+                      onChange={e => setQtToDate(e.target.value)}
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Min Score</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={qtMinScore}
+                      onChange={e => setQtMinScore(e.target.value)}
+                      placeholder="—"
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757] w-24"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Max Score</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={qtMaxScore}
+                      onChange={e => setQtMaxScore(e.target.value)}
+                      placeholder="—"
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757] w-24"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Severity</label>
+                    <select
+                      value={qtSeverityFilter}
+                      onChange={e => setQtSeverityFilter(e.target.value)}
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
+                    >
+                      <option value="">All</option>
+                      {sevOrder.map(s => (
+                        <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Sort By</label>
+                    <select
+                      value={qtSortBy}
+                      onChange={e => setQtSortBy(e.target.value)}
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
+                    >
+                      <option value="score_desc">Score (High to Low)</option>
+                      <option value="score_asc">Score (Low to High)</option>
+                      <option value="date_desc">Date (Newest)</option>
+                      <option value="date_asc">Date (Oldest)</option>
+                      <option value="checkins_desc">Check-ins (Most)</option>
+                      <option value="checkins_asc">Check-ins (Least)</option>
+                    </select>
+                  </div>
+                  <div className="ml-auto flex items-end">
+                    <button
+                      onClick={() => exportCSV(qt)}
+                      className="text-xs px-3 py-1.5 rounded-lg bg-[#8d654c] text-white font-semibold hover:bg-[#7a5640] transition-colors"
+                    >
+                      Export CSV
+                    </button>
+                  </div>
+                </div>
+
+                {/* Table header summary */}
+                <div className="px-5 py-3 border-b border-[#ece5de] flex items-center justify-between">
                   <h3 className="font-semibold text-[#8d654c]">User Submissions</h3>
                   <span className="text-xs text-[#8d654c]/50">{userRows.length} user{userRows.length !== 1 ? 's' : ''}</span>
                 </div>
+
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-[#ece5de] bg-[#faf8f6]">
-                        <th className="text-left px-4 py-3 text-xs font-semibold text-[#8d654c]/60 w-44">UID</th>
+                        <th className="w-8 px-3 py-3" />
+                        <th className="text-left px-4 py-3 text-xs font-semibold text-[#8d654c]/60">UID</th>
                         <th className="text-center px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Check-ins</th>
                         <th className="text-center px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Latest Score</th>
-                        <th className="px-4 py-3 text-xs font-semibold text-[#8d654c]/60">
-                          <div className="flex items-center gap-2">
-                            <span>Latest Severity</span>
-                            <select
-                              value={qtSeverityFilter}
-                              onChange={e => setQtSeverityFilter(e.target.value)}
-                              className="text-xs px-1.5 py-0.5 rounded border border-[#ddc4af]/40 bg-white text-[#8d654c] focus:outline-none"
-                            >
-                              <option value="">All</option>
-                              {sevOrder.map(s => (
-                                <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </th>
-                        <th className="text-left px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Date</th>
+                        <th className="px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Latest Severity</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -457,26 +590,17 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                         </tr>
                       ) : userRows.map(row => {
                         const isExpanded = expandedUids.has(row.uid);
-                        const canExpand = row.submissions.length > 1;
                         return (
                           <React.Fragment key={row.uid}>
                             {/* Main row */}
                             <tr
-                              className={`border-b border-[#ece5de]/60 ${canExpand ? 'cursor-pointer hover:bg-[#faf8f6]' : ''}`}
-                              onClick={() => canExpand && toggleUid(row.uid)}
+                              className="border-b border-[#ece5de]/60 cursor-pointer hover:bg-[#faf8f6]"
+                              onClick={() => toggleUid(row.uid)}
                             >
-                              <td className="px-4 py-3 font-mono text-xs text-[#8d654c]">
-                                <span className="inline-flex items-center gap-2">
-                                  {canExpand ? (
-                                    <span className="text-[#8d654c] text-[11px] w-3 flex-shrink-0 select-none">
-                                      {isExpanded ? '▼' : '▶'}
-                                    </span>
-                                  ) : (
-                                    <span className="w-3 flex-shrink-0" />
-                                  )}
-                                  {row.uid.slice(0, 8)}
-                                </span>
+                              <td className="pl-3 pr-1 py-3 text-[#8d654c] text-[11px] select-none w-8">
+                                {isExpanded ? '▼' : '▶'}
                               </td>
+                              <td className="px-4 py-3 font-mono text-xs text-[#8d654c]">{row.uid.slice(0, 8)}</td>
                               <td className="px-4 py-3 text-center text-[#8d654c]">{row.submissions.length}</td>
                               <td className="px-4 py-3 text-center font-semibold text-[#ffb757]">{row.latestScore}</td>
                               <td className="px-4 py-3">
@@ -487,41 +611,35 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                                   {row.latestSeverity || '—'}
                                 </span>
                               </td>
-                              <td className="px-4 py-3 text-xs text-[#8d654c]/60">
-                                {!canExpand ? (row.submissions[0]?.date || '—') : ''}
-                              </td>
                             </tr>
 
-                            {/* Expanded — one card per submission */}
+                            {/* Expanded — compact strip per submission */}
                             {isExpanded && (
                               <tr className="border-b border-[#ece5de]/60">
-                                <td colSpan={5} className="px-4 py-3 bg-[#ede6df]">
-                                  <div className="space-y-3">
+                                <td colSpan={5} className="px-4 py-1 bg-[#f0ebe5]">
+                                  <div className="py-1.5 space-y-1">
                                     {row.submissions.map((sub, si) => (
-                                      <div key={si} className="bg-[#e3dbd3] rounded-xl p-4">
-                                        <div className="flex items-center justify-between mb-3">
-                                          <span className="text-xs font-semibold text-[#8d654c]">
-                                            {sub.date || '—'}
+                                      <div key={si} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 px-2 bg-white rounded-lg border border-[#ddd5cc] text-[11px]">
+                                        <span className="font-semibold text-[#8d654c]">{sub.date || '—'}</span>
+                                        <span className="text-[#8d654c]/40">·</span>
+                                        <span className="font-semibold text-[#ffb757]">Score {sub.total_score}</span>
+                                        <span className="text-[#8d654c]/40">·</span>
+                                        <span
+                                          className="px-1.5 py-0.5 rounded-full text-[10px] font-medium text-white"
+                                          style={{ backgroundColor: sevColors[sub.severity_label] ?? '#8d654c' }}
+                                        >
+                                          {sub.severity_label || '—'}
+                                        </span>
+                                        <span className="text-[#8d654c]/40">·</span>
+                                        {sub.individual_question_scores.slice(0, nItems).map((score, qi) => (
+                                          <span
+                                            key={qi}
+                                            title={respLabels[score] ?? String(score)}
+                                            className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#f0ebe5] text-[#8d654c] cursor-default"
+                                          >
+                                            <span className="text-[#8d654c]/50">Q{qi + 1}:</span>{score}
                                           </span>
-                                          <div className="flex items-center gap-2">
-                                            <span className="text-sm font-bold text-[#ffb757]">{sub.total_score}</span>
-                                            <span
-                                              className="px-2 py-0.5 rounded-full text-xs font-medium text-white"
-                                              style={{ backgroundColor: sevColors[sub.severity_label] ?? '#8d654c' }}
-                                            >
-                                              {sub.severity_label || '—'}
-                                            </span>
-                                          </div>
-                                        </div>
-                                        <div className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-1.5">
-                                          {sub.individual_question_scores.slice(0, nItems).map((score, qi) => (
-                                            <span key={qi} className="text-[11px] text-[#8d654c]/80">
-                                              <span className="font-semibold text-[#8d654c]">Q{qi + 1}:</span>{' '}
-                                              {score}{' '}
-                                              <span className="text-[#8d654c]/50">({respLabels[score] ?? score})</span>
-                                            </span>
-                                          ))}
-                                        </div>
+                                        ))}
                                       </div>
                                     ))}
                                   </div>
