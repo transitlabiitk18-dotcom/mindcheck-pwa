@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
 import { useMetrics } from '../hooks/useMetrics';
-import type { UserSubmission } from '../hooks/useMetrics';
+import type { UserSubmission, GameSession, JournalEntry, EmaEntry } from '../hooks/useMetrics';
 import { StatCard } from './StatCard';
 import { SimpleBarChart } from './BarChart';
 import { UsersTable } from './UsersTable';
+import { FilterBar } from './FilterBar';
+import type { FilterFieldDef } from './FilterBar';
+import { ExpandableUserTable } from './ExpandableUserTable';
+import type { SummaryColumn } from './ExpandableUserTable';
 
 interface Props {
   user: User;
@@ -33,18 +37,90 @@ const GAME_LABELS: Record<string, string> = {
   gonogo: 'Go/No-Go', attention: 'Attention', memory: 'Memory', counting: 'Counting',
 };
 const GAME_METRIC_LABELS: Record<string, Record<string, string>> = {
-  gonogo:    { inhibitionScore: 'Inhibition Score', reactionTime: 'Reaction Time (ms)', hits: 'Hits', misses: 'Misses', falseAlarms: 'False Alarms' },
-  attention: { accuracy: 'Accuracy', longestSequence: 'Longest Sequence', reactionTime: 'Reaction Time (ms)' },
-  memory:    { accuracy: 'Accuracy', averageDigitSpan: 'Avg Digit Span', reactionTime: 'Reaction Time (ms)' },
-  counting:  { accuracy: 'Accuracy', correctSteps: 'Correct Steps', incorrectSteps: 'Incorrect Steps' },
+  gonogo: {
+    inhibitionScore: 'Inhibition Score', averageReactionTime: 'Avg Reaction Time (ms)', reactionTime: 'Reaction Time (ms)',
+    hits: 'Hits', misses: 'Misses', correctRejections: 'Correct Rejections', falseAlarms: 'False Alarms', totalTrials: 'Total Trials',
+  },
+  attention: {
+    accuracy: 'Accuracy', longestSequence: 'Longest Sequence', averageReactionTime: 'Avg Reaction Time (ms)',
+    reactionTime: 'Reaction Time (ms)', totalTrials: 'Total Trials', correctSequences: 'Correct Sequences', averageSpan: 'Avg Span',
+  },
+  memory: {
+    accuracy: 'Accuracy', averageDigitSpan: 'Avg Digit Span', averageReactionTime: 'Avg Reaction Time (ms)',
+    reactionTime: 'Reaction Time (ms)', totalTrials: 'Total Trials', longestSpan: 'Longest Span',
+  },
+  counting: {
+    accuracy: 'Accuracy', correctSteps: 'Correct Steps', incorrectSteps: 'Incorrect Steps', totalSteps: 'Total Steps',
+  },
+};
+
+// ── Game mean-metrics card grid ───────────────────────────────────────────────
+
+interface MetricDef { key: string; label: string; unit?: string; bounded?: boolean; }
+interface MetricGroup { title?: string; metrics: MetricDef[]; }
+
+const GAME_METRIC_GROUPS: Record<string, MetricGroup[]> = {
+  gonogo: [
+    { title: 'Speed', metrics: [
+      { key: 'averageReactionTime', label: 'Avg Reaction Time', unit: 'ms' },
+      { key: 'reactionTime',        label: 'Reaction Time',     unit: 'ms' },
+    ]},
+    { title: 'Accuracy', metrics: [
+      { key: 'inhibitionScore', label: 'Inhibition Score', unit: '%', bounded: true },
+    ]},
+    { title: 'Trial Breakdown', metrics: [
+      { key: 'totalTrials',       label: 'Total Trials' },
+      { key: 'hits',              label: 'Hits' },
+      { key: 'misses',            label: 'Misses' },
+      { key: 'correctRejections', label: 'Correct Rejections' },
+      { key: 'falseAlarms',       label: 'False Alarms' },
+    ]},
+  ],
+  attention: [
+    { metrics: [
+      { key: 'accuracy',            label: 'Accuracy',          unit: '%', bounded: true },
+      { key: 'longestSequence',     label: 'Longest Sequence' },
+      { key: 'averageReactionTime', label: 'Avg Reaction Time', unit: 'ms' },
+      { key: 'reactionTime',        label: 'Reaction Time',     unit: 'ms' },
+      { key: 'totalTrials',         label: 'Total Trials' },
+      { key: 'correctSequences',    label: 'Correct Sequences' },
+      { key: 'averageSpan',         label: 'Avg Span' },
+    ]},
+  ],
+  memory: [
+    { metrics: [
+      { key: 'accuracy',            label: 'Accuracy',          unit: '%', bounded: true },
+      { key: 'averageDigitSpan',    label: 'Avg Digit Span' },
+      { key: 'averageReactionTime', label: 'Avg Reaction Time', unit: 'ms' },
+      { key: 'reactionTime',        label: 'Reaction Time',     unit: 'ms' },
+      { key: 'totalTrials',         label: 'Total Trials' },
+      { key: 'longestSpan',         label: 'Longest Span' },
+    ]},
+  ],
+  counting: [
+    { metrics: [
+      { key: 'accuracy',       label: 'Accuracy',        unit: '%', bounded: true },
+      { key: 'correctSteps',   label: 'Correct Steps' },
+      { key: 'incorrectSteps', label: 'Incorrect Steps' },
+      { key: 'totalSteps',     label: 'Total Steps' },
+    ]},
+  ],
 };
 const EMA_SLOT_LABELS: Record<string, string> = {
   morning: 'Morning', afternoon: 'Afternoon', night: 'Night', unknown: 'Unknown',
+};
+const EMA_SLOT_COLORS: Record<string, string> = {
+  morning: '#ffb757', afternoon: '#8d654c', night: '#6366f1', unknown: '#9ca3af',
+};
+const MOOD_COLORS: Record<string, string> = {
+  great: '#22c55e', good: '#86efac', okay: '#ffb757', bad: '#f97316', terrible: '#ef4444',
+  happy: '#22c55e', sad: '#ef4444', neutral: '#ffb757', anxious: '#f97316', calm: '#86efac',
 };
 
 // ── Questionnaire constants ───────────────────────────────────────────────────
 
 type QtKey = 'phq9' | 'gad7' | 'pss' | 'rses';
+type GameKey = 'gonogo' | 'attention' | 'memory' | 'counting';
 
 const QT_ITEM_MAX: Record<QtKey, number> = { phq9: 3, gad7: 3, pss: 4, rses: 3 };
 const QT_N_ITEMS: Record<QtKey, number>  = { phq9: 9, gad7: 7, pss: 10, rses: 10 };
@@ -69,6 +145,66 @@ const RESPONSE_LABELS: Record<QtKey, string[]> = {
   pss:  ['Never', 'Almost never', 'Sometimes', 'Fairly often', 'Very often'],
   rses: ['Strongly disagree', 'Disagree', 'Agree', 'Strongly agree'],
 };
+
+// ── Filter field / sort-option constants ──────────────────────────────────────
+
+const QT_SORT_OPTIONS = [
+  { value: 'score_desc',     label: 'Score (High to Low)' },
+  { value: 'score_asc',      label: 'Score (Low to High)' },
+  { value: 'date_desc',      label: 'Date (Newest)' },
+  { value: 'date_asc',       label: 'Date (Oldest)' },
+  { value: 'checkins_desc',  label: 'Check-ins (Most)' },
+  { value: 'checkins_asc',   label: 'Check-ins (Least)' },
+];
+
+const GAME_FILTER_FIELDS: FilterFieldDef[] = [
+  { key: 'from', label: 'From', type: 'date' },
+  { key: 'to',   label: 'To',   type: 'date' },
+];
+const GAME_SORT_OPTIONS = [
+  { value: 'date_desc',      label: 'Date (Newest)' },
+  { value: 'date_asc',       label: 'Date (Oldest)' },
+  { value: 'sessions_desc',  label: 'Sessions (Most)' },
+  { value: 'sessions_asc',   label: 'Sessions (Least)' },
+];
+
+const EMA_FILTER_FIELDS: FilterFieldDef[] = [
+  { key: 'from', label: 'From', type: 'date' },
+  { key: 'to',   label: 'To',   type: 'date' },
+  {
+    key: 'slot', label: 'Time Slot', type: 'select',
+    options: [
+      { value: 'morning',   label: 'Morning' },
+      { value: 'afternoon', label: 'Afternoon' },
+      { value: 'night',     label: 'Night' },
+      { value: 'unknown',   label: 'Unknown' },
+    ],
+  },
+];
+const EMA_SORT_OPTIONS = [
+  { value: 'date_desc',      label: 'Date (Newest)' },
+  { value: 'date_asc',       label: 'Date (Oldest)' },
+  { value: 'sessions_desc',  label: 'Sessions (Most)' },
+  { value: 'sessions_asc',   label: 'Sessions (Least)' },
+];
+
+const JOURNAL_FILTER_FIELDS: FilterFieldDef[] = [
+  { key: 'from', label: 'From', type: 'date' },
+  { key: 'to',   label: 'To',   type: 'date' },
+  {
+    key: 'type', label: 'Type', type: 'select',
+    options: [
+      { value: 'guided',     label: 'Guided' },
+      { value: 'standalone', label: 'Standalone' },
+    ],
+  },
+];
+const JOURNAL_SORT_OPTIONS = [
+  { value: 'date_desc',    label: 'Date (Newest)' },
+  { value: 'date_asc',     label: 'Date (Oldest)' },
+  { value: 'entries_desc', label: 'Entries (Most)' },
+  { value: 'entries_asc',  label: 'Entries (Least)' },
+];
 
 // ── Tab type ──────────────────────────────────────────────────────────────────
 
@@ -119,6 +255,88 @@ function VerticalBars({ bars, title }: { bars: VBar[]; title: string }) {
   );
 }
 
+// ── CSV download helper ───────────────────────────────────────────────────────
+
+function downloadCSV(filename: string, rows: (string | number)[][]) {
+  const csv = rows.map(r => r.join(',')).join('\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// ── Shared chip / strip styles ────────────────────────────────────────────────
+
+const stripCls = 'flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 px-2 bg-white rounded-lg border border-[#ddd5cc] text-[11px]';
+const chipCls  = 'inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#f0ebe5] text-[#8d654c] cursor-default';
+const dotCls   = 'text-[#8d654c]/40';
+const pillCls  = 'px-1.5 py-0.5 rounded-full text-[10px] font-medium text-white';
+
+// ── Game mean-metrics card components ────────────────────────────────────────
+
+function MetricCard({ label, value, unit, bounded }: MetricDef & { value: number }) {
+  const display = Number.isInteger(value) ? value : value.toFixed(1);
+  return (
+    <div className="bg-[#faf8f6] rounded-xl p-4 border border-[#ece5de]">
+      <p className="text-xs text-[#8d654c]/60 font-medium leading-snug mb-2 min-h-[2.25rem]">{label}</p>
+      <div className="flex items-baseline gap-1">
+        <span className="text-xl font-bold text-[#8d654c]">{display}</span>
+        {unit && <span className="text-xs text-[#8d654c]/50">{unit}</span>}
+      </div>
+      {bounded && (
+        <div className="mt-2 h-1.5 bg-[#ece5de] rounded-full overflow-hidden">
+          <div
+            className="h-full rounded-full bg-[#ffb757]"
+            style={{ width: `${Math.min(100, Math.max(0, value))}%` }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GameMeanCards({ gt, means }: { gt: string; means: Record<string, number> }) {
+  const groups = GAME_METRIC_GROUPS[gt] ?? [];
+  const definedKeys = new Set(groups.flatMap(g => g.metrics.map(m => m.key)));
+  const extraKeys = Object.keys(means).filter(k => !definedKeys.has(k));
+
+  return (
+    <div className="bg-white rounded-2xl p-5 shadow-sm space-y-5">
+      <h3 className="font-semibold text-[#8d654c] text-sm">Mean Metrics</h3>
+      {groups.map((group, gi) => {
+        const visible = group.metrics.filter(m => means[m.key] != null);
+        if (!visible.length) return null;
+        return (
+          <div key={gi}>
+            {group.title && (
+              <h4 className="text-[10px] font-semibold text-[#8d654c]/40 uppercase tracking-widest mb-2">{group.title}</h4>
+            )}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {visible.map(def => (
+                <MetricCard key={def.key} {...def} value={means[def.key]} />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+      {extraKeys.length > 0 && (
+        <div>
+          <h4 className="text-[10px] font-semibold text-[#8d654c]/40 uppercase tracking-widest mb-2">Other</h4>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {extraKeys.map(k => (
+              <MetricCard key={k} label={k} value={means[k]} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function AdminDashboard({ user, onSignOut }: Props) {
@@ -126,63 +344,59 @@ export function AdminDashboard({ user, onSignOut }: Props) {
   const [fromDate, setFromDate] = useState('');
   const { metrics, reload } = useMetrics(fromDate || undefined);
 
-  // Questionnaire sub-tab state
+  // ── Questionnaire tab state ──────────────────────────────────────────────
   const [qtSubTab, setQtSubTab] = useState<QtKey>('phq9');
-  const [expandedUids, setExpandedUids] = useState<Set<string>>(new Set());
-  const [qtSeverityFilter, setQtSeverityFilter] = useState('');
-  const [qtFromDate, setQtFromDate] = useState('');
-  const [qtToDate, setQtToDate] = useState('');
-  const [qtMinScore, setQtMinScore] = useState('');
-  const [qtMaxScore, setQtMaxScore] = useState('');
+  const [qtFilterValues, setQtFilterValues] = useState<Record<string, string>>({});
   const [qtSortBy, setQtSortBy] = useState('score_desc');
 
   const switchQtSubTab = (tab: QtKey) => {
     setQtSubTab(tab);
-    setExpandedUids(new Set());
-    setQtSeverityFilter('');
-    setQtFromDate('');
-    setQtToDate('');
-    setQtMinScore('');
-    setQtMaxScore('');
+    setQtFilterValues({});
     setQtSortBy('score_desc');
   };
 
-  const toggleUid = (uid: string) => {
-    setExpandedUids(prev => {
-      const next = new Set(prev);
-      next.has(uid) ? next.delete(uid) : next.add(uid);
-      return next;
-    });
+  // ── Games & EMA tab state ────────────────────────────────────────────────
+  const [gameSubTab, setGameSubTab]           = useState<GameKey>('gonogo');
+  const [gameFilterValues, setGameFilterValues] = useState<Record<string, string>>({});
+  const [gameSortBy, setGameSortBy]           = useState('date_desc');
+
+  const [emaFilterValues, setEmaFilterValues]   = useState<Record<string, string>>({});
+  const [emaSortBy, setEmaSortBy]               = useState('date_desc');
+
+  const [journalFilterValues, setJournalFilterValues] = useState<Record<string, string>>({});
+  const [journalSortBy, setJournalSortBy]             = useState('date_desc');
+
+  const switchGameSubTab = (gt: GameKey) => {
+    setGameSubTab(gt);
+    setGameFilterValues({});
+    setGameSortBy('date_desc');
   };
 
+  // ── Derived ──────────────────────────────────────────────────────────────
   const pct = (n: number) => metrics.totalUsers > 0 ? `${Math.round((n / metrics.totalUsers) * 100)}%` : '0%';
-
-  const sortedDates = Object.entries(metrics.appOpensByDate)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .slice(-14);
-
+  const sortedDates = Object.entries(metrics.appOpensByDate).sort((a, b) => a[0].localeCompare(b[0])).slice(-14);
   const journalSkipped = Math.max(0, metrics.guidedCompleted - metrics.journalWrittenGuided);
 
-  // Helpers for questionnaire tab
+  // ── Questionnaire helpers ─────────────────────────────────────────────────
+
   const mostCommonSeverity = (qt: QtKey): string => {
-    const sev = metrics.questionnaireSeverity[qt] ?? {};
-    const entries = Object.entries(sev);
+    const entries = Object.entries(metrics.questionnaireSeverity[qt] ?? {});
     if (!entries.length) return '—';
     return entries.reduce((a, b) => b[1] > a[1] ? b : a)[0];
   };
 
-  const filterSubs = (subs: UserSubmission[]) =>
+  const filterSubs = (subs: UserSubmission[], fv: Record<string, string>) =>
     subs.filter(s => {
-      if (qtSeverityFilter && s.severity_label !== qtSeverityFilter) return false;
-      if (qtFromDate && s.date < qtFromDate) return false;
-      if (qtToDate && s.date > qtToDate) return false;
-      if (qtMinScore !== '' && s.total_score < Number(qtMinScore)) return false;
-      if (qtMaxScore !== '' && s.total_score > Number(qtMaxScore)) return false;
+      if (fv.severity && s.severity_label !== fv.severity) return false;
+      if (fv.from && s.date < fv.from) return false;
+      if (fv.to && s.date > fv.to) return false;
+      if (fv.minScore && s.total_score < Number(fv.minScore)) return false;
+      if (fv.maxScore && s.total_score > Number(fv.maxScore)) return false;
       return true;
     });
 
   const buildUserRows = (qt: QtKey) => {
-    const filtered = filterSubs(metrics.questionnaireSubmissions[qt] ?? []);
+    const filtered = filterSubs(metrics.questionnaireSubmissions[qt] ?? [], qtFilterValues);
     const byUid: Record<string, UserSubmission[]> = {};
     for (const s of filtered) {
       if (!byUid[s.uid]) byUid[s.uid] = [];
@@ -202,45 +416,171 @@ export function AdminDashboard({ user, onSignOut }: Props) {
     }
   };
 
-  const exportCSV = (qt: QtKey) => {
+  const exportQtCSV = (qt: QtKey) => {
     const n = QT_N_ITEMS[qt];
-    const subs = filterSubs(metrics.questionnaireSubmissions[qt] ?? []);
-
-    // Sort by UID then date ascending so each user's submissions are grouped chronologically
+    const subs = filterSubs(metrics.questionnaireSubmissions[qt] ?? [], qtFilterValues);
     const sorted = [...subs].sort((a, b) =>
       a.uid !== b.uid ? a.uid.localeCompare(b.uid) : a.date.localeCompare(b.date)
     );
-
-    // Count total submissions per UID
     const totalByUid: Record<string, number> = {};
     for (const s of sorted) totalByUid[s.uid] = (totalByUid[s.uid] ?? 0) + 1;
-
-    // Track per-UID sequential check-in number
-    const checkinNumByUid: Record<string, number> = {};
+    const numByUid: Record<string, number> = {};
     const rows = sorted.map(s => {
-      checkinNumByUid[s.uid] = (checkinNumByUid[s.uid] ?? 0) + 1;
-      return [
-        s.uid,
-        String(checkinNumByUid[s.uid]),
-        String(totalByUid[s.uid]),
-        s.date,
-        s.total_score,
-        s.severity_label,
-        ...s.individual_question_scores.slice(0, n).map(String),
-      ];
+      numByUid[s.uid] = (numByUid[s.uid] ?? 0) + 1;
+      return [s.uid, String(numByUid[s.uid]), String(totalByUid[s.uid]), s.date, s.total_score, s.severity_label,
+        ...s.individual_question_scores.slice(0, n).map(String)];
+    });
+    const headers = ['UID', 'Check-in #', 'Total Check-ins', 'Date', 'Total Score', 'Severity',
+      ...Array.from({ length: n }, (_, i) => `Q${i + 1}`)];
+    downloadCSV(`${qt}_submissions_${new Date().toISOString().slice(0, 10)}.csv`, [headers, ...rows]);
+  };
+
+  // ── Games helpers ─────────────────────────────────────────────────────────
+
+  const filterGameSessions = (sessions: GameSession[], fv: Record<string, string>) =>
+    sessions.filter(s => {
+      if (fv.from && s.date < fv.from) return false;
+      if (fv.to && s.date > fv.to) return false;
+      return true;
     });
 
-    const headers = ['UID', 'Check-in #', 'Total Check-ins', 'Date', 'Total Score', 'Severity', ...Array.from({ length: n }, (_, i) => `Q${i + 1}`)];
-    const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${qt}_submissions_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const buildGameRows = (gt: GameKey) => {
+    const sessions = filterGameSessions(metrics.gameSubmissions[gt] ?? [], gameFilterValues);
+    const byUid: Record<string, GameSession[]> = {};
+    for (const s of sessions) {
+      if (!byUid[s.uid]) byUid[s.uid] = [];
+      byUid[s.uid].push(s);
+    }
+    const rows = Object.entries(byUid).map(([uid, userSessions]) => {
+      const sorted = [...userSessions].sort((a, b) => b.date.localeCompare(a.date));
+      return { uid, sessions: sorted, latestDate: sorted[0]?.date ?? '', count: sorted.length };
+    });
+    switch (gameSortBy) {
+      case 'date_asc':      return rows.sort((a, b) => a.latestDate.localeCompare(b.latestDate));
+      case 'sessions_desc': return rows.sort((a, b) => b.count - a.count);
+      case 'sessions_asc':  return rows.sort((a, b) => a.count - b.count);
+      default:              return rows.sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+    }
   };
+
+  const exportGameCSV = (gt: GameKey) => {
+    const metricKeys = Object.keys(GAME_METRIC_LABELS[gt] ?? {});
+    const labelMap = GAME_METRIC_LABELS[gt] ?? {};
+    const sessions = filterGameSessions(metrics.gameSubmissions[gt] ?? [], gameFilterValues);
+    const sorted = [...sessions].sort((a, b) =>
+      a.uid !== b.uid ? a.uid.localeCompare(b.uid) : a.date.localeCompare(b.date)
+    );
+    const totalByUid: Record<string, number> = {};
+    for (const s of sorted) totalByUid[s.uid] = (totalByUid[s.uid] ?? 0) + 1;
+    const numByUid: Record<string, number> = {};
+    const rows = sorted.map(s => {
+      numByUid[s.uid] = (numByUid[s.uid] ?? 0) + 1;
+      return [s.uid, String(numByUid[s.uid]), String(totalByUid[s.uid]), s.date,
+        ...metricKeys.map(k => s.metrics[k] != null ? String(s.metrics[k]) : '')];
+    });
+    const headers = ['UID', 'Session #', 'Total Sessions', 'Date',
+      ...metricKeys.map(k => labelMap[k] ?? k)];
+    downloadCSV(`${gt}_sessions_${new Date().toISOString().slice(0, 10)}.csv`, [headers, ...rows]);
+  };
+
+  // ── EMA helpers ───────────────────────────────────────────────────────────
+
+  const filterEmaEntries = (entries: EmaEntry[], fv: Record<string, string>) =>
+    entries.filter(e => {
+      if (fv.from && e.date < fv.from) return false;
+      if (fv.to && e.date > fv.to) return false;
+      if (fv.slot && e.timeOfDay !== fv.slot) return false;
+      return true;
+    });
+
+  const buildEmaRows = () => {
+    const entries = filterEmaEntries(metrics.emaEntries, emaFilterValues);
+    const byUid: Record<string, EmaEntry[]> = {};
+    for (const e of entries) {
+      if (!byUid[e.uid]) byUid[e.uid] = [];
+      byUid[e.uid].push(e);
+    }
+    const rows = Object.entries(byUid).map(([uid, userEntries]) => {
+      const sorted = [...userEntries].sort((a, b) => b.date.localeCompare(a.date));
+      const slotCounts: Record<string, number> = {};
+      for (const e of sorted) slotCounts[e.timeOfDay] = (slotCounts[e.timeOfDay] ?? 0) + 1;
+      const topSlot = Object.entries(slotCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'unknown';
+      return { uid, entries: sorted, latestDate: sorted[0]?.date ?? '', count: sorted.length, topSlot };
+    });
+    switch (emaSortBy) {
+      case 'date_asc':      return rows.sort((a, b) => a.latestDate.localeCompare(b.latestDate));
+      case 'sessions_desc': return rows.sort((a, b) => b.count - a.count);
+      case 'sessions_asc':  return rows.sort((a, b) => a.count - b.count);
+      default:              return rows.sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+    }
+  };
+
+  const exportEmaCSV = () => {
+    const entries = filterEmaEntries(metrics.emaEntries, emaFilterValues);
+    const sorted = [...entries].sort((a, b) =>
+      a.uid !== b.uid ? a.uid.localeCompare(b.uid) : a.date.localeCompare(b.date)
+    );
+    const allKeys = Array.from(new Set(sorted.flatMap(e => Object.keys(e.responses))));
+    const totalByUid: Record<string, number> = {};
+    for (const e of sorted) totalByUid[e.uid] = (totalByUid[e.uid] ?? 0) + 1;
+    const numByUid: Record<string, number> = {};
+    const rows = sorted.map(e => {
+      numByUid[e.uid] = (numByUid[e.uid] ?? 0) + 1;
+      return [e.uid, String(numByUid[e.uid]), String(totalByUid[e.uid]), e.date, e.timeOfDay,
+        ...allKeys.map(k => e.responses[k] != null ? String(e.responses[k]) : '')];
+    });
+    downloadCSV(`ema_sessions_${new Date().toISOString().slice(0, 10)}.csv`,
+      [['UID', 'Session #', 'Total Sessions', 'Date', 'Time Slot', ...allKeys], ...rows]);
+  };
+
+  // ── Journal helpers ───────────────────────────────────────────────────────
+
+  const filterJournalEntries = (entries: JournalEntry[], fv: Record<string, string>) =>
+    entries.filter(e => {
+      if (fv.from && e.date < fv.from) return false;
+      if (fv.to && e.date > fv.to) return false;
+      if (fv.type === 'guided' && e.checkinType !== 'guided') return false;
+      if (fv.type === 'standalone' && e.checkinType === 'guided') return false;
+      return true;
+    });
+
+  const buildJournalRows = () => {
+    const entries = filterJournalEntries(metrics.journalEntries, journalFilterValues);
+    const byUid: Record<string, JournalEntry[]> = {};
+    for (const e of entries) {
+      if (!byUid[e.uid]) byUid[e.uid] = [];
+      byUid[e.uid].push(e);
+    }
+    const rows = Object.entries(byUid).map(([uid, userEntries]) => {
+      const sorted = [...userEntries].sort((a, b) => b.date.localeCompare(a.date));
+      const guidedCount = sorted.filter(e => e.checkinType === 'guided').length;
+      return { uid, entries: sorted, latestDate: sorted[0]?.date ?? '', count: sorted.length, guidedCount };
+    });
+    switch (journalSortBy) {
+      case 'date_asc':     return rows.sort((a, b) => a.latestDate.localeCompare(b.latestDate));
+      case 'entries_desc': return rows.sort((a, b) => b.count - a.count);
+      case 'entries_asc':  return rows.sort((a, b) => a.count - b.count);
+      default:             return rows.sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+    }
+  };
+
+  const exportJournalCSV = () => {
+    const entries = filterJournalEntries(metrics.journalEntries, journalFilterValues);
+    const sorted = [...entries].sort((a, b) =>
+      a.uid !== b.uid ? a.uid.localeCompare(b.uid) : a.date.localeCompare(b.date)
+    );
+    const totalByUid: Record<string, number> = {};
+    for (const e of sorted) totalByUid[e.uid] = (totalByUid[e.uid] ?? 0) + 1;
+    const numByUid: Record<string, number> = {};
+    const rows = sorted.map(e => {
+      numByUid[e.uid] = (numByUid[e.uid] ?? 0) + 1;
+      return [e.uid, String(numByUid[e.uid]), String(totalByUid[e.uid]), e.date, e.checkinType, e.mood ?? ''];
+    });
+    downloadCSV(`journal_entries_${new Date().toISOString().slice(0, 10)}.csv`,
+      [['UID', 'Entry #', 'Total Entries', 'Date', 'Type', 'Mood'], ...rows]);
+  };
+
+  // ── Render ────────────────────────────────────────────────────────────────
 
   return (
     <div className="min-h-screen bg-[#ece5de]">
@@ -352,6 +692,11 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                 </div>
               )}
             </div>
+            {metrics.testUsersExcluded > 0 && (
+              <p className="text-xs text-[#8d654c]/40 text-right">
+                {metrics.testUsersExcluded} test user{metrics.testUsersExcluded !== 1 ? 's' : ''} excluded from this dataset
+              </p>
+            )}
           </>
         )}
 
@@ -431,12 +776,39 @@ export function AdminDashboard({ user, onSignOut }: Props) {
             value: sevData[s] ?? 0,
             color: sevColors[s] ?? '#ccc',
           }));
-
           const itemBars: VBar[] = Array.from({ length: nItems }, (_, i) => ({
             label: `Q${i + 1}`,
             value: itemMeans[i] ?? 0,
             color: '#8d654c',
           }));
+
+          const qtFilterFields: FilterFieldDef[] = [
+            { key: 'from',      label: 'From',      type: 'date' },
+            { key: 'to',        label: 'To',        type: 'date' },
+            { key: 'minScore',  label: 'Min Score', type: 'number', width: 'w-24' },
+            { key: 'maxScore',  label: 'Max Score', type: 'number', width: 'w-24' },
+            {
+              key: 'severity', label: 'Severity', type: 'select',
+              options: sevOrder.map(s => ({ value: s, label: s.charAt(0).toUpperCase() + s.slice(1) })),
+            },
+          ];
+
+          const qtSumCols: SummaryColumn[] = [
+            { header: 'Check-ins', align: 'center', render: row => row.submissions.length },
+            {
+              header: 'Latest Score', align: 'center',
+              render: row => <span className="font-semibold text-[#ffb757]">{row.latestScore}</span>,
+            },
+            {
+              header: 'Latest Severity', align: 'left',
+              render: row => (
+                <span className={`${pillCls} text-xs px-2 py-0.5`}
+                  style={{ backgroundColor: sevColors[row.latestSeverity] ?? '#8d654c' }}>
+                  {row.latestSeverity || '—'}
+                </span>
+              ),
+            },
+          ];
 
           return (
             <>
@@ -457,7 +829,7 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                 ))}
               </div>
 
-              {/* Row 1 — Stat cards */}
+              {/* Stat cards */}
               <div className="grid grid-cols-3 gap-4">
                 <StatCard
                   label={`${QT_LABELS[qt]} Mean Score`}
@@ -478,180 +850,49 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                 />
               </div>
 
-              {/* Row 2 — Charts */}
+              {/* Charts */}
               <div className="grid grid-cols-2 gap-4">
                 <VerticalBars bars={severityBars} title="Severity Distribution" />
                 <VerticalBars bars={itemBars} title={`Per-Question Mean Scores (0–${itemMax})`} />
               </div>
 
-              {/* Row 3 — Filters + table */}
+              {/* Filter bar + table */}
               <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
-                {/* Filter bar */}
-                <div className="p-4 border-b border-[#ece5de] flex flex-wrap items-end gap-3">
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">From</label>
-                    <input
-                      type="date"
-                      value={qtFromDate}
-                      onChange={e => setQtFromDate(e.target.value)}
-                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">To</label>
-                    <input
-                      type="date"
-                      value={qtToDate}
-                      onChange={e => setQtToDate(e.target.value)}
-                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Min Score</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={qtMinScore}
-                      onChange={e => setQtMinScore(e.target.value)}
-                      placeholder="—"
-                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757] w-24"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Max Score</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={qtMaxScore}
-                      onChange={e => setQtMaxScore(e.target.value)}
-                      placeholder="—"
-                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757] w-24"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Severity</label>
-                    <select
-                      value={qtSeverityFilter}
-                      onChange={e => setQtSeverityFilter(e.target.value)}
-                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
-                    >
-                      <option value="">All</option>
-                      {sevOrder.map(s => (
-                        <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-[#8d654c]/50 uppercase tracking-wide">Sort By</label>
-                    <select
-                      value={qtSortBy}
-                      onChange={e => setQtSortBy(e.target.value)}
-                      className="text-xs px-2.5 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-[#faf8f6] text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
-                    >
-                      <option value="score_desc">Score (High to Low)</option>
-                      <option value="score_asc">Score (Low to High)</option>
-                      <option value="date_desc">Date (Newest)</option>
-                      <option value="date_asc">Date (Oldest)</option>
-                      <option value="checkins_desc">Check-ins (Most)</option>
-                      <option value="checkins_asc">Check-ins (Least)</option>
-                    </select>
-                  </div>
-                  <div className="ml-auto flex items-end">
-                    <button
-                      onClick={() => exportCSV(qt)}
-                      className="text-xs px-3 py-1.5 rounded-lg bg-[#8d654c] text-white font-semibold hover:bg-[#7a5640] transition-colors"
-                    >
-                      Export CSV
-                    </button>
-                  </div>
-                </div>
-
-                {/* Table header summary */}
-                <div className="px-5 py-3 border-b border-[#ece5de] flex items-center justify-between">
-                  <h3 className="font-semibold text-[#8d654c]">User Submissions</h3>
-                  <span className="text-xs text-[#8d654c]/50">{userRows.length} user{userRows.length !== 1 ? 's' : ''}</span>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-[#ece5de] bg-[#faf8f6]">
-                        <th className="w-8 px-3 py-3" />
-                        <th className="text-left px-4 py-3 text-xs font-semibold text-[#8d654c]/60">UID</th>
-                        <th className="text-center px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Check-ins</th>
-                        <th className="text-center px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Latest Score</th>
-                        <th className="px-4 py-3 text-xs font-semibold text-[#8d654c]/60">Latest Severity</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {userRows.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="text-center py-8 text-sm text-[#8d654c]/40">No data yet</td>
-                        </tr>
-                      ) : userRows.map(row => {
-                        const isExpanded = expandedUids.has(row.uid);
-                        return (
-                          <React.Fragment key={row.uid}>
-                            {/* Main row */}
-                            <tr
-                              className="border-b border-[#ece5de]/60 cursor-pointer hover:bg-[#faf8f6]"
-                              onClick={() => toggleUid(row.uid)}
-                            >
-                              <td className="pl-3 pr-1 py-3 text-[#8d654c] text-[11px] select-none w-8">
-                                {isExpanded ? '▼' : '▶'}
-                              </td>
-                              <td className="px-4 py-3 font-mono text-xs text-[#8d654c]">{row.uid.slice(0, 8)}</td>
-                              <td className="px-4 py-3 text-center text-[#8d654c]">{row.submissions.length}</td>
-                              <td className="px-4 py-3 text-center font-semibold text-[#ffb757]">{row.latestScore}</td>
-                              <td className="px-4 py-3">
-                                <span
-                                  className="px-2 py-0.5 rounded-full text-xs font-medium text-white"
-                                  style={{ backgroundColor: sevColors[row.latestSeverity] ?? '#8d654c' }}
-                                >
-                                  {row.latestSeverity || '—'}
-                                </span>
-                              </td>
-                            </tr>
-
-                            {/* Expanded — compact strip per submission */}
-                            {isExpanded && (
-                              <tr className="border-b border-[#ece5de]/60">
-                                <td colSpan={5} className="px-4 py-1 bg-[#f0ebe5]">
-                                  <div className="py-1.5 space-y-1">
-                                    {row.submissions.map((sub, si) => (
-                                      <div key={si} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 px-2 bg-white rounded-lg border border-[#ddd5cc] text-[11px]">
-                                        <span className="font-semibold text-[#8d654c]">{sub.date || '—'}</span>
-                                        <span className="text-[#8d654c]/40">·</span>
-                                        <span className="font-semibold text-[#ffb757]">Score {sub.total_score}</span>
-                                        <span className="text-[#8d654c]/40">·</span>
-                                        <span
-                                          className="px-1.5 py-0.5 rounded-full text-[10px] font-medium text-white"
-                                          style={{ backgroundColor: sevColors[sub.severity_label] ?? '#8d654c' }}
-                                        >
-                                          {sub.severity_label || '—'}
-                                        </span>
-                                        <span className="text-[#8d654c]/40">·</span>
-                                        {sub.individual_question_scores.slice(0, nItems).map((score, qi) => (
-                                          <span
-                                            key={qi}
-                                            title={respLabels[score] ?? String(score)}
-                                            className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#f0ebe5] text-[#8d654c] cursor-default"
-                                          >
-                                            <span className="text-[#8d654c]/50">Q{qi + 1}:</span>{score}
-                                          </span>
-                                        ))}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </td>
-                              </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <FilterBar
+                  fields={qtFilterFields}
+                  values={qtFilterValues}
+                  onChange={(k, v) => setQtFilterValues(prev => ({ ...prev, [k]: v }))}
+                  sortOptions={QT_SORT_OPTIONS}
+                  sortValue={qtSortBy}
+                  onSortChange={setQtSortBy}
+                  onExport={() => exportQtCSV(qt)}
+                />
+                <ExpandableUserTable
+                  key={qt}
+                  title="User Submissions"
+                  rows={userRows}
+                  summaryColumns={qtSumCols}
+                  renderExpanded={row =>
+                    (row.submissions as UserSubmission[]).map((sub, si) => (
+                      <div key={si} className={stripCls}>
+                        <span className="font-semibold text-[#8d654c]">{sub.date || '—'}</span>
+                        <span className={dotCls}>·</span>
+                        <span className="font-semibold text-[#ffb757]">Score {sub.total_score}</span>
+                        <span className={dotCls}>·</span>
+                        <span className={pillCls}
+                          style={{ backgroundColor: sevColors[sub.severity_label] ?? '#8d654c' }}>
+                          {sub.severity_label || '—'}
+                        </span>
+                        <span className={dotCls}>·</span>
+                        {sub.individual_question_scores.slice(0, nItems).map((score, qi) => (
+                          <span key={qi} title={respLabels[score] ?? String(score)} className={chipCls}>
+                            <span className="text-[#8d654c]/50">Q{qi + 1}:</span>{score}
+                          </span>
+                        ))}
+                      </div>
+                    ))
+                  }
+                />
               </div>
             </>
           );
@@ -660,40 +901,244 @@ export function AdminDashboard({ user, onSignOut }: Props) {
         {/* ── GAMES & EMA ──────────────────────────────────────────────── */}
         {activeTab === 'games' && (
           <>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              {['gonogo', 'attention', 'memory', 'counting'].map(gt => (
-                <StatCard key={gt} label={GAME_LABELS[gt] ?? gt} value={metrics.gamesPlayed[gt] ?? 0} sub="sessions played" color="#ffb757" />
+            {/* ─ Games ─ */}
+            <h2 className="text-sm font-bold text-[#8d654c]/50 uppercase tracking-widest">Games</h2>
+
+            {/* Game sub-tabs */}
+            <div className="flex gap-2">
+              {(['gonogo', 'attention', 'memory', 'counting'] as GameKey[]).map(gt => (
+                <button
+                  key={gt}
+                  onClick={() => switchGameSubTab(gt)}
+                  className={`px-5 py-2 text-sm font-semibold rounded-xl transition-all ${
+                    gameSubTab === gt
+                      ? 'bg-[#8d654c] text-white shadow-sm'
+                      : 'bg-white text-[#8d654c]/60 hover:text-[#8d654c] shadow-sm'
+                  }`}
+                >
+                  {GAME_LABELS[gt]}
+                </button>
               ))}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {['gonogo', 'attention', 'memory', 'counting'].map(gt => {
-                const means = metrics.gameMeans[gt];
-                if (!means || Object.keys(means).length === 0) return null;
-                const labelMap = GAME_METRIC_LABELS[gt] ?? {};
-                const data: Record<string, number> = {};
-                for (const [k, v] of Object.entries(means)) data[labelMap[k] ?? k] = parseFloat(v.toFixed(2));
-                return <SimpleBarChart key={gt} data={data} title={`${GAME_LABELS[gt] ?? gt} — Mean Metrics`} color="#8d654c" />;
-              })}
-            </div>
 
-            <div>
-              <h2 className="text-sm font-bold text-[#8d654c]/50 uppercase tracking-widest mb-3">Journal</h2>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                <StatCard label="Total Journal Entries" value={metrics.journalTotal} sub="all entries written" color="#ffb757" />
-                <StatCard label="Written in Check-ins" value={metrics.journalWrittenGuided} sub="from guided check-ins" color="#22c55e" />
-                <StatCard label="Skipped in Check-ins" value={journalSkipped} sub="guided check-ins without journal" color="#ef4444" />
-              </div>
-            </div>
+            {/* Selected game: stat cards + chart + table */}
+            {(() => {
+              const gt = gameSubTab;
+              const uniqueUsers = new Set((metrics.gameSubmissions[gt] ?? []).map(s => s.uid)).size;
+              const means = metrics.gameMeans[gt];
+              const gameRows = buildGameRows(gt);
 
-            <div>
-              <h2 className="text-sm font-bold text-[#8d654c]/50 uppercase tracking-widest mb-3">EMA</h2>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <StatCard label="EMA Sessions" value={metrics.emaSessions} sub="total completed" color="#8d654c" />
-                <div className="md:col-span-2">
-                  <SimpleBarChart data={metrics.emaByTimeSlot} title="EMA Sessions by Time Slot" labelMap={EMA_SLOT_LABELS} color="#ffb757" />
-                </div>
-              </div>
-            </div>
+              const gameSumCols: SummaryColumn[] = [
+                { header: 'Sessions',    align: 'center', render: row => row.count },
+                { header: 'Latest Date', align: 'center', render: row => (
+                  <span className="font-mono text-xs">{row.latestDate || '—'}</span>
+                )},
+              ];
+
+              return (
+                <>
+                  <div className="grid grid-cols-2 gap-4">
+                    <StatCard
+                      label={`${GAME_LABELS[gt]} Sessions`}
+                      value={metrics.gamesPlayed[gt] ?? 0}
+                      sub="sessions played"
+                      color="#ffb757"
+                    />
+                    <StatCard
+                      label="Users Played"
+                      value={uniqueUsers}
+                      sub="unique users"
+                      color="#8d654c"
+                    />
+                  </div>
+                  {means && Object.keys(means).length > 0 && (
+                    <GameMeanCards gt={gt} means={means} />
+                  )}
+                  <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+                    <FilterBar
+                      fields={GAME_FILTER_FIELDS}
+                      values={gameFilterValues}
+                      onChange={(k, v) => setGameFilterValues(prev => ({ ...prev, [k]: v }))}
+                      sortOptions={GAME_SORT_OPTIONS}
+                      sortValue={gameSortBy}
+                      onSortChange={setGameSortBy}
+                      onExport={() => exportGameCSV(gt)}
+                    />
+                    <ExpandableUserTable
+                      key={gt}
+                      title={`${GAME_LABELS[gt]} — User Sessions`}
+                      rows={gameRows}
+                      summaryColumns={gameSumCols}
+                      renderExpanded={row =>
+                        (row.sessions as GameSession[]).map((session, si) => (
+                          <div key={si} className={stripCls}>
+                            <span className="font-semibold text-[#8d654c]">{session.date || '—'}</span>
+                            <span className={dotCls}>·</span>
+                            {Object.entries(GAME_METRIC_LABELS[gt] ?? {}).map(([key, label]) => {
+                              const val = session.metrics[key];
+                              if (val == null) return null;
+                              return (
+                                <span key={key} className={chipCls}>
+                                  <span className="text-[#8d654c]/50">{label}:</span>
+                                  {Number.isInteger(val) ? val : val.toFixed(2)}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ))
+                      }
+                    />
+                  </div>
+                </>
+              );
+            })()}
+
+            {/* ─ Journal ─ */}
+            <h2 className="text-sm font-bold text-[#8d654c]/50 uppercase tracking-widest mt-2">Journal</h2>
+            {(() => {
+              const moodCounts: Record<string, number> = {};
+              for (const e of metrics.journalEntries) {
+                if (e.mood) moodCounts[e.mood] = (moodCounts[e.mood] ?? 0) + 1;
+              }
+              const hasMoodData = Object.keys(moodCounts).length > 0;
+              const moodBars: VBar[] = Object.entries(moodCounts)
+                .sort(([, a], [, b]) => b - a)
+                .map(([mood, count]) => ({
+                  label: mood.charAt(0).toUpperCase() + mood.slice(1),
+                  value: count,
+                  color: MOOD_COLORS[mood.toLowerCase()] ?? '#8d654c',
+                }));
+              const journalRows = buildJournalRows();
+              const journalSumCols: SummaryColumn[] = [
+                { header: 'Entries', align: 'center', render: row => row.count },
+                { header: 'Guided',  align: 'center', render: row => (
+                  <span className="text-[#22c55e] font-semibold">{row.guidedCount}</span>
+                )},
+                { header: 'Latest Date', align: 'center', render: row => (
+                  <span className="font-mono text-xs">{row.latestDate || '—'}</span>
+                )},
+              ];
+
+              return (
+                <>
+                  <div className={`grid gap-4 ${hasMoodData ? 'grid-cols-2 md:grid-cols-4' : 'grid-cols-2 md:grid-cols-3'}`}>
+                    <StatCard label="Total Journal Entries" value={metrics.journalTotal} sub="all entries written" color="#ffb757" />
+                    <StatCard label="Written in Check-ins" value={metrics.journalWrittenGuided} sub="from guided check-ins" color="#22c55e" />
+                    <StatCard label="Skipped in Check-ins" value={journalSkipped} sub="guided check-ins without journal" color="#ef4444" />
+                    {hasMoodData && (
+                      <StatCard
+                        label="Moods Logged"
+                        value={Object.values(moodCounts).reduce((a, b) => a + b, 0)}
+                        sub={`${Object.keys(moodCounts).length} distinct mood${Object.keys(moodCounts).length !== 1 ? 's' : ''}`}
+                        color="#8d654c"
+                      />
+                    )}
+                  </div>
+                  {hasMoodData && <VerticalBars bars={moodBars} title="Mood Distribution" />}
+                  <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+                    <FilterBar
+                      fields={JOURNAL_FILTER_FIELDS}
+                      values={journalFilterValues}
+                      onChange={(k, v) => setJournalFilterValues(prev => ({ ...prev, [k]: v }))}
+                      sortOptions={JOURNAL_SORT_OPTIONS}
+                      sortValue={journalSortBy}
+                      onSortChange={setJournalSortBy}
+                      onExport={exportJournalCSV}
+                    />
+                    <ExpandableUserTable
+                      title="Journal — User Entries"
+                      rows={journalRows}
+                      summaryColumns={journalSumCols}
+                      renderExpanded={row =>
+                        (row.entries as JournalEntry[]).map((entry, ei) => (
+                          <div key={ei} className={stripCls}>
+                            <span className="font-semibold text-[#8d654c]">{entry.date || '—'}</span>
+                            <span className={dotCls}>·</span>
+                            <span className={pillCls}
+                              style={{ backgroundColor: entry.checkinType === 'guided' ? '#22c55e' : '#8d654c' }}>
+                              {entry.checkinType === 'guided' ? 'Guided' : 'Standalone'}
+                            </span>
+                            {entry.mood && (
+                              <>
+                                <span className={dotCls}>·</span>
+                                <span className={chipCls}>
+                                  <span className="text-[#8d654c]/50">Mood:</span>{entry.mood}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        ))
+                      }
+                    />
+                  </div>
+                </>
+              );
+            })()}
+
+            {/* ─ EMA ─ */}
+            <h2 className="text-sm font-bold text-[#8d654c]/50 uppercase tracking-widest mt-2">EMA</h2>
+            {(() => {
+              const emaRows = buildEmaRows();
+              const emaSumCols: SummaryColumn[] = [
+                { header: 'Sessions',    align: 'center', render: row => row.count },
+                { header: 'Latest Date', align: 'center', render: row => (
+                  <span className="font-mono text-xs">{row.latestDate || '—'}</span>
+                )},
+                { header: 'Top Slot', align: 'left', render: row => (
+                  <span className={`${pillCls} text-xs px-2 py-0.5`}
+                    style={{ backgroundColor: EMA_SLOT_COLORS[row.topSlot] ?? '#8d654c' }}>
+                    {EMA_SLOT_LABELS[row.topSlot] ?? row.topSlot}
+                  </span>
+                )},
+              ];
+
+              return (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <StatCard label="EMA Sessions" value={metrics.emaSessions} sub="total completed" color="#8d654c" />
+                    <div className="md:col-span-2">
+                      <SimpleBarChart data={metrics.emaByTimeSlot} title="EMA Sessions by Time Slot" labelMap={EMA_SLOT_LABELS} color="#ffb757" />
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+                    <FilterBar
+                      fields={EMA_FILTER_FIELDS}
+                      values={emaFilterValues}
+                      onChange={(k, v) => setEmaFilterValues(prev => ({ ...prev, [k]: v }))}
+                      sortOptions={EMA_SORT_OPTIONS}
+                      sortValue={emaSortBy}
+                      onSortChange={setEmaSortBy}
+                      onExport={exportEmaCSV}
+                    />
+                    <ExpandableUserTable
+                      title="EMA — User Sessions"
+                      rows={emaRows}
+                      summaryColumns={emaSumCols}
+                      renderExpanded={row =>
+                        (row.entries as EmaEntry[]).map((entry, ei) => (
+                          <div key={ei} className={stripCls}>
+                            <span className="font-semibold text-[#8d654c]">{entry.date || '—'}</span>
+                            <span className={dotCls}>·</span>
+                            <span className={pillCls}
+                              style={{ backgroundColor: EMA_SLOT_COLORS[entry.timeOfDay] ?? '#8d654c' }}>
+                              {EMA_SLOT_LABELS[entry.timeOfDay] ?? entry.timeOfDay}
+                            </span>
+                            {Object.entries(entry.responses).map(([k, v]) => (
+                              <React.Fragment key={k}>
+                                <span className={dotCls}>·</span>
+                                <span className={chipCls}>
+                                  <span className="text-[#8d654c]/50">{k}:</span>{String(v)}
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        ))
+                      }
+                    />
+                  </div>
+                </>
+              );
+            })()}
           </>
         )}
 

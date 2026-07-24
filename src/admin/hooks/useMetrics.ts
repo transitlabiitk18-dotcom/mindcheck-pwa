@@ -1,5 +1,8 @@
 import { useState, useEffect } from 'react';
 import { db, collection, getDocs, query, where } from '../firebase-admin';
+import { EXCLUDE_BEFORE_DATE, MANUAL_EXCLUDE_UIDS } from '../testUserExclusions';
+
+const TEST_EXCLUDE_CUTOFF = new Date(EXCLUDE_BEFORE_DATE + 'T00:00:00Z');
 
 export interface UserSubmission {
   uid: string;
@@ -7,6 +10,36 @@ export interface UserSubmission {
   total_score: number;
   severity_label: string;
   individual_question_scores: number[];
+}
+
+export interface GameSession {
+  uid: string;
+  date: string;
+  gameType: string;
+  metrics: Record<string, number>;
+}
+
+export interface JournalEntry {
+  uid: string;
+  date: string;
+  checkinType: string;
+  mood?: string;
+}
+
+export interface EmaEntry {
+  uid: string;
+  date: string;
+  timeOfDay: string;
+  responses: Record<string, string | number>;
+}
+
+function extractDate(docId: string, tsField?: any): string {
+  const lastDash = docId.lastIndexOf('-');
+  const tsStr = lastDash > 0 ? docId.slice(0, lastDash) : '';
+  if (tsStr && /^\d+$/.test(tsStr)) {
+    return new Date(parseInt(tsStr)).toISOString().slice(0, 10);
+  }
+  return tsField?.toDate?.()?.toISOString?.()?.slice(0, 10) ?? '';
 }
 
 export interface DashboardMetrics {
@@ -36,13 +69,17 @@ export interface DashboardMetrics {
   // Games
   gamesPlayed: Record<string, number>;
   gameMeans: Record<string, Record<string, number>>;
+  gameSubmissions: Record<string, GameSession[]>;
   // Journal & EMA
   journalTotal: number;
   journalWrittenGuided: number;
+  journalEntries: JournalEntry[];
   emaSessions: number;
   emaByTimeSlot: Record<string, number>;
+  emaEntries: EmaEntry[];
   // Users list
   users: UserRecord[];
+  testUsersExcluded: number;
   loading: boolean;
   error: string | null;
   lastUpdated: Date | null;
@@ -83,11 +120,15 @@ const EMPTY: DashboardMetrics = {
   questionnaireSubmissions: {},
   gamesPlayed: {},
   gameMeans: {},
+  gameSubmissions: {},
   journalTotal: 0,
   journalWrittenGuided: 0,
+  journalEntries: [],
   emaSessions: 0,
   emaByTimeSlot: {},
+  emaEntries: [],
   users: [],
+  testUsersExcluded: 0,
   loading: true,
   error: null,
   lastUpdated: null,
@@ -130,19 +171,29 @@ export function useMetrics(fromDate?: string) {
       const gamesPlayed: Record<string, number> = {};
       const gameSums: Record<string, Record<string, number>> = {};
       const gameCounts: Record<string, number> = {};
+      const gameSubmissions: Record<string, GameSession[]> = {};
 
       // Journal & EMA accumulators
       let journalTotal = 0;
       let journalWrittenGuided = 0;
+      const journalEntries: JournalEntry[] = [];
       let emaSessions = 0;
       const emaByTimeSlot: Record<string, number> = {};
+      const emaEntries: EmaEntry[] = [];
 
       const activityFetches: Promise<void>[] = [];
+      let testUsersExcluded = 0;
 
       for (const userDoc of usersSnap.docs) {
         const data = userDoc.data();
+        const uid = userDoc.id;
         const consentAt = data.cloudSyncConsentAt?.toDate?.();
 
+        // Permanent pre-launch test user exclusion — not overridable by the UI date picker
+        if (MANUAL_EXCLUDE_UIDS.includes(uid)) { testUsersExcluded++; continue; }
+        if (consentAt && consentAt < TEST_EXCLUDE_CUTOFF) { testUsersExcluded++; continue; }
+
+        // UI date picker filter (applied on top of the permanent exclusion)
         if (fromDate && consentAt) {
           if (consentAt < new Date(fromDate + 'T00:00:00Z')) continue;
         }
@@ -168,8 +219,6 @@ export function useMetrics(fromDate?: string) {
 
         const time = data.notificationPrefs?.timePreference;
         if (time) notifTimePreference[time] = (notifTimePreference[time] ?? 0) + 1;
-
-        const uid = userDoc.id;
 
         // Activity subcollection
         activityFetches.push(
@@ -257,11 +306,15 @@ export function useMetrics(fromDate?: string) {
 
               const m = g.metrics ?? {};
               if (!gameSums[gt]) gameSums[gt] = {};
+              const sessionMetrics: Record<string, number> = {};
               for (const [k, v] of Object.entries(m)) {
                 if (typeof v === 'number') {
                   gameSums[gt][k] = (gameSums[gt][k] ?? 0) + v;
+                  sessionMetrics[k] = v;
                 }
               }
+              if (!gameSubmissions[gt]) gameSubmissions[gt] = [];
+              gameSubmissions[gt].push({ uid, date: extractDate(d.id, g._ts), gameType: gt, metrics: sessionMetrics });
             }
           }).catch(() => undefined)
         );
@@ -273,6 +326,12 @@ export function useMetrics(fromDate?: string) {
             for (const d of snap.docs) {
               const j = d.data();
               if (j.checkin_type === 'guided') journalWrittenGuided++;
+              journalEntries.push({
+                uid,
+                date: extractDate(d.id, j._ts),
+                checkinType: j.checkin_type ?? '',
+                mood: typeof j.mood === 'string' ? j.mood : undefined,
+              });
             }
           }).catch(() => undefined)
         );
@@ -285,6 +344,13 @@ export function useMetrics(fromDate?: string) {
               const dl = d.data();
               const slot = (dl.time_of_day as string) ?? 'unknown';
               emaByTimeSlot[slot] = (emaByTimeSlot[slot] ?? 0) + 1;
+              const responses: Record<string, string | number> = {};
+              for (const [k, v] of Object.entries(dl)) {
+                if (k !== 'time_of_day' && k !== '_ts' && (typeof v === 'string' || typeof v === 'number')) {
+                  responses[k] = v;
+                }
+              }
+              emaEntries.push({ uid, date: extractDate(d.id, dl._ts), timeOfDay: slot, responses });
             }
           }).catch(() => undefined)
         );
@@ -339,11 +405,15 @@ export function useMetrics(fromDate?: string) {
         questionnaireSubmissions,
         gamesPlayed,
         gameMeans,
+        gameSubmissions,
         journalTotal,
         journalWrittenGuided,
+        journalEntries,
         emaSessions,
         emaByTimeSlot,
+        emaEntries,
         users,
+        testUsersExcluded,
         loading: false,
         error: null,
         lastUpdated: new Date(),
