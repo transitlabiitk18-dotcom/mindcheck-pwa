@@ -1,6 +1,7 @@
 import {
   appendSensitiveArrayValue,
   getSensitiveValueSync,
+  setSensitiveValue,
 } from './secureVault';
 
 // Returns the Firebase Anonymous Auth UID — consistent across sessions via Firebase persistence.
@@ -47,4 +48,20 @@ export async function getDayLogs(): Promise<any> {
 
 export async function getJournalEntries(): Promise<any[]> {
   return getSensitiveValueSync<any[]>('mindcheck_journal_entries_all', []);
+}
+
+// ===== SUPPORT FOLLOW-UP =====
+
+export interface SupportFollowupResponse {
+  response: 'yes' | 'no';
+  answeredAt: string;
+  source: 'home_banner';
+}
+
+export async function saveSupportFollowupResponse(response: SupportFollowupResponse): Promise<void> {
+  await setSensitiveValue('mindcheck_support_followup', response);
+}
+
+export async function getSupportFollowupResponse(): Promise<SupportFollowupResponse | null> {
+  return getSensitiveValueSync<SupportFollowupResponse | null>('mindcheck_support_followup', null);
 }

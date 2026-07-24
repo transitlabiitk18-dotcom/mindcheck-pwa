@@ -86,6 +86,7 @@ export function ProfileScreen({ isDarkMode, onToggleDarkMode }: ProfileScreenPro
           media: e.media ? { type: e.media.type, note: 'Image stored on device only' } : null,
         })),
         emaData: getSensitiveValueSync<Record<string, any[]>>('mindcheck_ema_data', {}),
+        supportFollowup: getSensitiveValueSync<any | null>('mindcheck_support_followup', null),
         preferences: JSON.parse(localStorage.getItem('mindcheck_preferences') || '{}'),
       };
 

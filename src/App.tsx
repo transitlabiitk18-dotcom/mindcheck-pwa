@@ -10,11 +10,11 @@ import { GamesScreen } from './components/GamesScreen';
 import { JournalPrompt } from './components/checkin/JournalPrompt';
 import { JournalEntriesScreen } from './components/JournalEntriesScreen';
 import { JournalEntryDetail } from './components/JournalEntryDetail';
-import { saveDayLog, getUserId } from './utils/dataSync';
+import { SupportFollowupModal } from './components/modals/SupportFollowupModal';
+import { saveDayLog, getUserId, saveSupportFollowupResponse } from './utils/dataSync';
 import { savePrefsToFirestore, loadNotificationPrefs } from './utils/notificationManager';
 import { saveJournal, logUserActivity, flushOfflineQueue } from './utils/firebaseSync';
-import { savePrefsToFirestore } from './utils/notificationManager';
-import { initAnalytics, logAppOpen, logTabVisit, logJournalWritten } from './utils/analytics';
+import { initAnalytics, logAppOpen, logTabVisit, logJournalWritten, logSupportFollowupAnswered } from './utils/analytics';
 import { APP_VERSION } from './utils/appConfig';
 import {
   getSensitiveValueSync,
@@ -52,6 +52,7 @@ export default function App() {
   const [showJournalDetail, setShowJournalDetail] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<JournalEntry | null>(null);
   const [trendsRefreshKey, setTrendsRefreshKey] = useState(0);
+  const [showSupportFollowupModal, setShowSupportFollowupModal] = useState(false);
 
   useEffect(() => {
     initAnalytics(); // init GA4 on first render
@@ -179,6 +180,20 @@ export default function App() {
   }, [vaultStatus]);
 
   useEffect(() => {
+    if (vaultStatus !== 'ready' || !hasOnboarded) return;
+
+    const syncSupportFollowupState = () => {
+      const supportFollowup = getSensitiveValueSync<{ response: 'yes' | 'no' } | null>('mindcheck_support_followup', null);
+      setShowSupportFollowupModal(!supportFollowup);
+    };
+
+    syncSupportFollowupState();
+    const unsubscribe = () => window.removeEventListener('mindcheck-secure-storage-updated', syncSupportFollowupState);
+    window.addEventListener('mindcheck-secure-storage-updated', syncSupportFollowupState);
+    return unsubscribe;
+  }, [vaultStatus, hasOnboarded]);
+
+  useEffect(() => {
     // Apply dark mode to document
     if (isDarkMode) {
       document.documentElement.classList.add('dark');
@@ -190,6 +205,20 @@ export default function App() {
   const handleOnboardingComplete = () => {
     localStorage.setItem('mindcheck_onboarded', 'true');
     setHasOnboarded(true);
+  };
+
+  const handleSupportFollowupAnswer = async (response: 'yes' | 'no') => {
+    try {
+      await saveSupportFollowupResponse({
+        response,
+        answeredAt: new Date().toISOString(),
+        source: 'home_banner',
+      });
+      logSupportFollowupAnswered(response);
+      setShowSupportFollowupModal(false);
+    } catch (error) {
+      console.error('Failed to save support follow-up response:', error);
+    }
   };
 
   const handleStartCheckIn = () => {
@@ -370,6 +399,12 @@ export default function App() {
 
   return (
     <div className={`min-h-screen ${isDarkMode ? 'bg-[#1a1410]' : 'bg-[#ece5de]'}`}>
+      {showSupportFollowupModal && (
+        <SupportFollowupModal
+          isDarkMode={isDarkMode}
+          onAnswer={(response) => { void handleSupportFollowupAnswer(response); }}
+        />
+      )}
       {vaultError && (
         <div className="max-w-[390px] mx-auto px-4 pt-4">
           <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

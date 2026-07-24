@@ -79,3 +79,7 @@ export function logCloudSyncEnabled(): void {
 export function logCloudSyncDisabled(): void {
   logEvent('cloud_sync_disabled');
 }
+
+export function logSupportFollowupAnswered(response: 'yes' | 'no'): void {
+  logEvent('support_followup_answered', { response });
+}

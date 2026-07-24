@@ -17,6 +17,7 @@ export const SENSITIVE_KEYS = [
   'mindcheck_last_gad7',
   'mindcheck_last_assessment',
   'mindcheck_hashtag_count',
+  'mindcheck_support_followup',
 ] as const;
 
 type SensitiveKey = typeof SENSITIVE_KEYS[number];
