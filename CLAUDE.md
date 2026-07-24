@@ -15,16 +15,41 @@ No lint or test commands are configured. TypeScript strict mode is disabled (`st
 
 ## Deployment
 
-**Always use `npm run deploy`** — never deploy manually with `vercel dist --prod` or similar.
+This repo has **TWO separate Vercel deploy targets** — do not confuse them.
 
-The pipeline is:
-1. `build:pwa` — Vite build + injects Vercel project.json into `dist/.vercel/`
-2. `scripts/prep-vercel-output.js` — copies `dist/` → `.vercel/output/static/`, writes `config.json` with SPA fallback route (`src: '/(.*)'` → `/index.html`)
-3. `vercel deploy --prebuilt --prod` — uploads the prebuilt output
+### 1. Main PWA app
 
-**Target:** `mindcheck-pwa` project → **https://mindcheck-pwa.vercel.app**
+- **Branch:** `development`
+- **Vercel project:** `mindcheck-pwa` (`prj_KWPh3eKQ9jnFiRxpKpTemnyd1wOx`)
+- **Production URL:** https://mindcheck-pwa.vercel.app
+- **Linked via:** root `.vercel/` folder (default — no flags needed)
+- **Deploy command:** `npm run deploy`, which runs:
+  1. `build:pwa` — Vite build + injects Vercel `project.json` into `dist/.vercel/`
+  2. `scripts/prep-vercel-output.js` — copies `dist/` → `.vercel/output/static/`, writes `config.json` with SPA fallback route (`src: '/(.*)'` → `/index.html`)
+  3. `vercel deploy --prebuilt --prod` — uploads the prebuilt output
 
-**After deploying:** the device will still serve the old version from the service worker cache. To see updates, the user must **force-close and reopen the PWA** — the new service worker activates only on full app restart.
+**Always use `npm run deploy`** for this target — never deploy manually with `vercel dist --prod` or similar.
+
+### 2. Analytics dashboard
+
+- **Branch:** `dashboard`
+- **Vercel project:** `mindcheck-dashboard` (`prj_LvXQg8TCZItEpZNoH4n5zEfdS43T`)
+- **Production URL:** https://mindcheck-dashboard.vercel.app
+- **Linked via:** `.vercel-dashboard/.vercel/project.json` — must pass `--local-config .vercel-dashboard/.vercel/project.json` (or equivalent) when deploying, since the default root `.vercel/` always resolves to `mindcheck-pwa`.
+- **Deploy command:** **UNCONFIRMED** — no `deploy:dashboard` script exists in `package.json` and no dashboard-specific build config was found. Before deploying the dashboard for the first time under this documented setup, confirm the correct command (likely `vercel deploy --prebuilt --prod --local-config .vercel-dashboard/.vercel/project.json` or similar) and update this section once verified.
+
+**Both projects are manual CLI deploys, NOT Vercel Git-integration auto-deploy.** Pushing to a branch does not deploy anything by itself — someone must explicitly run the deploy command. (Vercel Git integration IS connected for **preview** URLs on `mindcheck-pwa` — branch pushes may auto-generate `*-git-<branch>-*.vercel.app` preview links — but this is separate from production and does not affect either production URL.)
+
+### Standing rule — before ANY production deploy
+
+Always confirm and state explicitly, before running a `--prod` deploy (even if not asked):
+1. Which branch is currently checked out
+2. Which Vercel project/config this deploy will target (root `.vercel/` = `mindcheck-pwa`, `.vercel-dashboard/.vercel/` = `mindcheck-dashboard`)
+3. Which production URL this will affect
+
+**History note:** `master`, `development`, and `dashboard` branches have each ended up on the main app's production URL at different points in the past, from deploying while the wrong branch was checked out with root `.vercel/` active. This section exists to prevent that recurring.
+
+**After deploying:** the device will still serve the old version from the service worker cache. Testers must **force-close and reopen the PWA** (not just refresh) — the new service worker activates only on full app restart.
 
 ## Architecture Overview
 
