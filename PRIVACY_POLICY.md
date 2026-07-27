@@ -36,7 +36,7 @@ We do NOT collect any of the following:
 - Location data, contacts, or device identifiers.
 - Data via analytics, tracking, or advertising SDKs.
 
-By default, no data ever leaves your device. If you choose to enable Cloud Backup (see Section 2.3), anonymized data is synced to a secure cloud database strictly for mental health research purposes.
+By default, no data ever leaves your device, **except for your response to the optional "support follow-up" question** (see Section 2.4), which is always synced regardless of your Cloud Backup setting. If you choose to enable Cloud Backup (see Section 2.3), anonymized data is synced to a secure cloud database strictly for mental health research purposes.
 
 ### 2.3 Optional Cloud Backup and Research Contribution
 
@@ -54,6 +54,15 @@ MindCheck offers an optional Cloud Backup feature. If you choose to enable it â€
 
 **Your control:** You can enable or disable Cloud Backup at any time from Profile â†’ Data & Privacy â†’ Cloud Backup. Disabling backup stops all future syncing immediately. Your locally stored data is never affected by toggling this setting.
 
+### 2.4 Support Follow-Up Response (Always Synced)
+
+If you are shown the in-app prompt asking whether you have reached out to a psychologist or counselor after using the app, your yes/no response is **always recorded to our secure cloud database, regardless of whether Cloud Backup is enabled**. This is the one exception to the Cloud Backup opt-in described in Section 2.3.
+
+- **Why:** Your answer helps us understand whether the app encourages people to seek support, and helps us improve support resources â€” independent of whether you've opted into broader research data sharing.
+- **What's stored:** Only your yes/no response and the time you answered. It is stored in a separate location from your other check-in data (questionnaires, journal, games, day logs), which remain local-only unless you enable Cloud Backup.
+- **Anonymization and security:** Like all Cloud Backup data (Section 2.3), this response is linked only to your randomly generated Firebase Anonymous Authentication ID, never to your identity, and is protected by the same Firebase Security Rules described in Section 6.2.
+- This exception is disclosed to you directly in the prompt itself at the time you answer.
+
 ---
 
 ## 3. How Your Data Is Stored
@@ -62,7 +71,7 @@ MindCheck offers an optional Cloud Backup feature. If you choose to enable it â€
 
 All health data (self-assessment responses, journal entries, day logs, and game performance) is stored in encrypted local storage on your device. Encryption is applied on-device, meaning your health data is not readable by other apps or websites. Your data remains on your device at all times unless you explicitly enable Cloud Backup.
 
-- **No cloud backup by default:** If you do not enable Cloud Backup, your data never leaves your phone. If you uninstall the app or clear app data, your data will be permanently deleted.
+- **No cloud backup by default:** If you do not enable Cloud Backup, your data never leaves your phone, with the sole exception of your support follow-up response (see Section 2.4). If you uninstall the app or clear app data, your locally stored data will be permanently deleted.
 - **User ID:** A randomly generated anonymous identifier is created on first use. This ID is stored locally and is not linked to your personal identity.
 
 ### 3.2 Cloud Storage (Opted-In Users Only)
@@ -170,7 +179,7 @@ If you are experiencing a medical or mental health emergency, please contact you
 
 MindCheck does not integrate with any third-party analytics, advertising, or tracking services. The app does not contain advertisements.
 
-**Firebase (Google LLC):** If you enable Cloud Backup, MindCheck uses Google Firebase Firestore and Firebase Anonymous Authentication to store and manage your anonymized data. Google LLC acts as a data processor on our behalf, providing secure cloud infrastructure. For users who do not enable Cloud Backup, no data is shared with Google or any other third party.
+**Firebase (Google LLC):** MindCheck uses Google Firebase Firestore and Firebase Anonymous Authentication to store and manage your anonymized data. Google LLC acts as a data processor on our behalf, providing secure cloud infrastructure. For users who do not enable Cloud Backup, no data is shared with Google or any other third party, **except for your support follow-up response, which is always synced regardless of the Cloud Backup setting (see Section 2.4)**.
 
 External links provided in the Support Resources section are for user convenience only and are subject to those organisations' own privacy policies.
 

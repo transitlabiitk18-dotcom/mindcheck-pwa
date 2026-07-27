@@ -11,7 +11,7 @@ import { JournalPrompt } from './components/checkin/JournalPrompt';
 import { JournalEntriesScreen } from './components/JournalEntriesScreen';
 import { JournalEntryDetail } from './components/JournalEntryDetail';
 import { SupportFollowupModal } from './components/modals/SupportFollowupModal';
-import { saveDayLog, getUserId, saveSupportFollowupResponse } from './utils/dataSync';
+import { saveDayLog, getUserId, saveSupportFollowupResponse, flushSupportFollowupQueue, resolveSupportFollowupResponse } from './utils/dataSync';
 import { savePrefsToFirestore, loadNotificationPrefs } from './utils/notificationManager';
 import { saveJournal, logUserActivity, flushOfflineQueue } from './utils/firebaseSync';
 import { initAnalytics, logAppOpen, logTabVisit, logJournalWritten, logSupportFollowupAnswered } from './utils/analytics';
@@ -94,6 +94,7 @@ export default function App() {
     }
 
     flushOfflineQueue();
+    flushSupportFollowupQueue(); // unconditional — not gated behind Cloud Backup
 
     // One-time backfill of notificationPrefs to Firestore for existing users who
     // consented to cloud sync but never had prefs written (auth race condition / silent failures)
@@ -190,7 +191,17 @@ export default function App() {
     syncSupportFollowupState();
     const unsubscribe = () => window.removeEventListener('mindcheck-secure-storage-updated', syncSupportFollowupState);
     window.addEventListener('mindcheck-secure-storage-updated', syncSupportFollowupState);
-    return unsubscribe;
+
+    // Belt-and-suspenders check: local storage says "not answered yet", but a
+    // response may already exist in Firestore (e.g. local data was cleared while
+    // the anonymous auth session persisted). Only ever hides the modal — never
+    // re-shows it — so it can't race with syncSupportFollowupState() above.
+    let cancelled = false;
+    resolveSupportFollowupResponse().then((resolved) => {
+      if (!cancelled && resolved) setShowSupportFollowupModal(false);
+    });
+
+    return () => { cancelled = true; unsubscribe(); };
   }, [vaultStatus, hasOnboarded]);
 
   useEffect(() => {

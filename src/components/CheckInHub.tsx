@@ -5,8 +5,7 @@ import mindHeartLogo from 'figma:asset/7b50bc9b5a475ae25095d66d462c3b7a4e725dc6.
 import { CrisisResourcesModal } from './modals/CrisisResourcesModal';
 import { getSensitiveValueSync, subscribeToSecureVault } from '../utils/secureVault';
 import { loadNotificationPrefs, requestPermission, computeNextNotificationAt, registerFCMToken, saveNotificationPrefs } from '../utils/notificationManager';
-import { getUserId, saveSupportFollowupResponse } from '../utils/dataSync';
-import { logSupportFollowupAnswered } from '../utils/analytics';
+import { getUserId } from '../utils/dataSync';
 
 interface CheckInHubProps {
   isDarkMode?: boolean;
@@ -29,7 +28,6 @@ export function CheckInHub({
   onNavigateToTrends,
   onOpenJournalEntries
 }: CheckInHubProps) {
-  const [supportFollowupResponse, setSupportFollowupResponse] = useState<'yes' | 'no' | null>(null);
   const [currentDate, setCurrentDate] = useState('');
   const [greeting, setGreeting] = useState('');
   const [dailyQuote, setDailyQuote] = useState({ text: '', author: '' });
@@ -91,9 +89,6 @@ export function CheckInHub({
 
   useEffect(() => {
     const refreshActivity = () => {
-    const supportFollowup = getSensitiveValueSync<{ response: 'yes' | 'no' } | null>('mindcheck_support_followup', null);
-    setSupportFollowupResponse(supportFollowup?.response ?? null);
-
     // Set current date
     const today = new Date();
     const options: Intl.DateTimeFormatOptions = { weekday: 'long', month: 'long', day: 'numeric' };
@@ -301,67 +296,9 @@ export function CheckInHub({
     }
   ];
 
-  const handleSupportFollowupAnswer = async (response: 'yes' | 'no') => {
-    const nextResponse = {
-      response,
-      answeredAt: new Date().toISOString(),
-      source: 'home_banner' as const,
-    };
-
-    try {
-      await saveSupportFollowupResponse(nextResponse);
-      logSupportFollowupAnswered(response);
-      setSupportFollowupResponse(response);
-    } catch (error) {
-      console.error('Failed to save support follow-up response:', error);
-    }
-  };
-
   return (
     <div className={`min-h-screen ${isDarkMode ? 'bg-[#1a1410]' : 'bg-[#ece5de]'} overflow-y-auto`}>
       <div className="max-w-[390px] mx-auto pt-6 pb-24 px-5 space-y-5">
-        {!supportFollowupResponse && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className={`${
-              isDarkMode ? 'bg-[#2f261d] border-[#ffb757]/30' : 'bg-white/80 border-[#ffb757]/30'
-            } border rounded-3xl p-4 shadow-sm`}
-          >
-            <div className="flex items-start gap-3">
-              <div className={`${isDarkMode ? 'bg-[#ffb757]/15' : 'bg-[#ffb757]/12'} rounded-2xl p-2.5 flex-shrink-0`}>
-                <MessageCircle className="w-5 h-5 text-[#ffb757]" />
-              </div>
-              <div className="flex-1">
-                <p className={`text-sm font-semibold mb-1 ${isDarkMode ? 'text-[#ece5de]' : 'text-[#8d654c]'}`}>
-                  Quick question
-                </p>
-                <p className={`text-sm leading-relaxed ${isDarkMode ? 'text-[#ece5de]/80' : 'text-[#8d654c]/75'}`}>
-                  Have you reached out to a psychologist or counselor after using the app?
-                </p>
-                <div className="flex gap-2 mt-3">
-                  <button
-                    onClick={() => { void handleSupportFollowupAnswer('yes'); }}
-                    className="flex-1 rounded-2xl bg-[#ffb757] px-4 py-2.5 text-sm font-semibold text-white shadow-sm active:scale-[0.98]"
-                  >
-                    Yes
-                  </button>
-                  <button
-                    onClick={() => { void handleSupportFollowupAnswer('no'); }}
-                    className={`flex-1 rounded-2xl border px-4 py-2.5 text-sm font-semibold active:scale-[0.98] ${
-                      isDarkMode
-                        ? 'border-[#ece5de]/15 text-[#ece5de] bg-[#ece5de]/5'
-                        : 'border-[#8d654c]/15 text-[#8d654c] bg-white'
-                    }`}
-                  >
-                    No
-                  </button>
-                </div>
-              </div>
-            </div>
-          </motion.div>
-        )}
-
         {/* Notification permission banner — for existing users with reminders ON but no FCM token */}
         {showNotifBanner && (
           <motion.div

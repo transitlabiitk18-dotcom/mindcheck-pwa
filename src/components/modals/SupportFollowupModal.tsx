@@ -61,6 +61,10 @@ export function SupportFollowupModal({ isDarkMode, onAnswer }: SupportFollowupMo
             No
           </button>
         </div>
+
+        <p className={`mt-3 text-xs leading-relaxed ${isDarkMode ? 'text-[#ece5de]/50' : 'text-[#8d654c]/55'}`}>
+          Your response will be recorded to help us understand student wellbeing and improve support resources. This is stored separately from your other check-in data.
+        </p>
       </motion.div>
     </div>
   );
