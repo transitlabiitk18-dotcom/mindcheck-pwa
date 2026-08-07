@@ -37,8 +37,9 @@ This repo has **THREE separate Vercel deploy targets** — do not confuse them.
 - **Branch:** `dashboard`
 - **Vercel project:** `mindcheck-dashboard` (`prj_LvXQg8TCZItEpZNoH4n5zEfdS43T`)
 - **Production URL:** https://mindcheck-dashboard.vercel.app
-- **Linked via:** `.vercel-dashboard/.vercel/project.json` — must pass `--local-config .vercel-dashboard/.vercel/project.json` (or equivalent) when deploying, since the default root `.vercel/` always resolves to `mindcheck-pwa`.
-- **Deploy command:** **UNCONFIRMED** — no `deploy:dashboard` script exists in `package.json` and no dashboard-specific build config was found. Before deploying the dashboard for the first time under this documented setup, confirm the correct command (likely `vercel deploy --prebuilt --prod --local-config .vercel-dashboard/.vercel/project.json` or similar) and update this section once verified.
+- **Linked via:** `--cwd .vercel-dashboard`, backed by a locally-linked (gitignored) `.vercel-dashboard/.vercel/project.json` — **not** `--local-config` (that flag points the CLI at an alternate `vercel.json`-style build-config file, not a project-linking file, and does not work for this purpose).
+- **Deploy command:** `npm run deploy:dashboard`, which runs `build:pwa` → `prep-dashboard-output.js` → `vercel deploy --prebuilt --prod --cwd .vercel-dashboard`. **Confirmed working** via a successful preview + production deploy.
+- **One-time manual setup required:** `vercel link --cwd .vercel-dashboard` (interactive) creates the gitignored `.vercel-dashboard/.vercel/project.json` link file. This file is not committed — anyone deploying dashboard for the first time on a fresh checkout must run this themselves before `deploy:dashboard` will work.
 
 ### 3. Test builds (testers/QA)
 
@@ -52,8 +53,6 @@ This repo has **THREE separate Vercel deploy targets** — do not confuse them.
   3. `cross-env VERCEL_ORG_ID=... VERCEL_PROJECT_ID=... vercel deploy --prebuilt --prod` — uploads the prebuilt output to `mindcheck-pwa-test`, project identity supplied entirely via env vars for this one invocation
 - **Purpose:** tester/QA builds tag their Firestore user docs with `isTestUser: true` (see `src/firebase.ts` `IS_TEST_BUILD`), so their data can be filtered out of real participant analysis. Uses the **same Firebase backend** as `mindcheck-pwa` — not a separate Firebase project.
 - **Note:** project targeting uses `cross-env VERCEL_ORG_ID=... VERCEL_PROJECT_ID=... vercel deploy ...` — `cross-env` supports multiple env var assignments ahead of a single command, so this works cross-platform the same way the rest of the repo's scripts do (`BUILD_TARGET`, `VITE_TEST_BUILD`).
-
-**Known issue — dashboard target's `--local-config` flag is likely non-functional for project targeting.** `--local-config` points the Vercel CLI at an alternate `vercel.json`-style build-config file, not a project-linking file — it does not do what the "Analytics dashboard" section above currently assumes. The dashboard's deploy command is already marked `UNCONFIRMED` for this reason. Before the next real dashboard deploy, verify project targeting works as documented, or switch it to the same `VERCEL_ORG_ID`/`VERCEL_PROJECT_ID` env-var approach used by the test-build target above (recommended — it's the confirmed-working mechanism).
 
 **All three projects are manual CLI deploys, NOT Vercel Git-integration auto-deploy.** Pushing to a branch does not deploy anything by itself — someone must explicitly run the deploy command. (Vercel Git integration IS connected for **preview** URLs on `mindcheck-pwa` — branch pushes may auto-generate `*-git-<branch>-*.vercel.app` preview links — but this is separate from production and does not affect either production URL.)
 
