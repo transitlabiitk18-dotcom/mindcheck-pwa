@@ -68,8 +68,10 @@
     "dev": "vite",
     "build": "cross-env BUILD_TARGET=pwa vite build",
     "build:pwa": "cross-env BUILD_TARGET=pwa vite build && node -e \"const fs=require('fs');fs.mkdirSync('dist/.vercel',{recursive:true});fs.writeFileSync('dist/.vercel/project.json',JSON.stringify({projectId:'prj_KWPh3eKQ9jnFiRxpKpTemnyd1wOx',orgId:'team_lDTCE7TrMS7hwzb502HVTe22',projectName:'mindcheck-pwa'}))\"",
+    "build:test": "cross-env BUILD_TARGET=pwa VITE_TEST_BUILD=true vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "deploy": "npm run build:pwa && node scripts/prep-vercel-output.js && vercel deploy --prebuilt --prod"
+    "deploy": "npm run build:pwa && node scripts/prep-vercel-output.js && vercel deploy --prebuilt --prod",
+    "deploy:test": "npm run build:test && node scripts/prep-vercel-output.js && cross-env VERCEL_ORG_ID=team_lDTCE7TrMS7hwzb502HVTe22 VERCEL_PROJECT_ID=prj_rksSoRa5tXV0aTVvGAFtTVVpa9Kd vercel deploy --prebuilt --prod"
   }
 }
