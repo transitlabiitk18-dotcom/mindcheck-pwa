@@ -24,6 +24,12 @@ firebase-service-account.json
 # Exports
 exports/
 
+# MindCheck Analysis
+MindCheck_Analysis/firebase-service-account.json
+MindCheck_Analysis/**/*.csv
+MindCheck_Analysis/**/*.png
+.ipynb_checkpoints/
+
 # Dashboard Vercel output
 .vercel-dashboard/output/
 .vercel-dashboard/.vercel/
