@@ -26,6 +26,14 @@ The pipeline is:
 
 **After deploying:** the device will still serve the old version from the service worker cache. To see updates, the user must **force-close and reopen the PWA** — the new service worker activates only on full app restart.
 
+## Deployment (dashboard-specific)
+
+- **Script:** `npm run deploy:dashboard`
+- **Pipeline:** `build:pwa` → `prep-dashboard-output.js` → `vercel deploy --prebuilt --prod --cwd .vercel-dashboard`
+- **Target:** `mindcheck-dashboard` project → **https://mindcheck-dashboard.vercel.app**
+- **Requires a ONE-TIME manual setup:** `vercel link --cwd .vercel-dashboard` (interactive), which creates a gitignored `.vercel-dashboard/.vercel/project.json`. Anyone deploying dashboard for the first time on a fresh checkout must run this themselves before `deploy:dashboard` will work.
+- **Note the difference from `mindcheck-pwa`'s deploy:** this uses `--cwd` (working-directory isolation + a real project link file) rather than env vars, since `--cwd` correctly handles both project targeting AND the custom prebuilt output path (`.vercel-dashboard/.vercel/output/`) that `prep-dashboard-output.js` writes to.
+
 ## Architecture Overview
 
 MindCheck is a React + TypeScript mental wellness app. It runs as a web app in the browser and is packaged as an Android APK via Capacitor. The `dist/` directory is the Capacitor `webDir`.
