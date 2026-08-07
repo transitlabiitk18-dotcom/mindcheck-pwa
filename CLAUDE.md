@@ -44,7 +44,7 @@ This repo has **THREE separate Vercel deploy targets** — do not confuse them.
 
 - **Branch:** `testing`
 - **Vercel project:** `mindcheck-pwa-test` (`prj_rksSoRa5tXV0aTVvGAFtTVVpa9Kd`)
-- **Production URL:** TBD — fill in once a first deploy has run.
+- **Production URL:** https://mindcheck-pwa-test.vercel.app
 - **Linked via:** environment variables passed directly on the deploy command — `VERCEL_ORG_ID=team_lDTCE7TrMS7hwzb502HVTe22 VERCEL_PROJECT_ID=prj_rksSoRa5tXV0aTVvGAFtTVVpa9Kd`, not a `.vercel/project.json` file. This deliberately avoids touching the root `.vercel/` folder (which always resolves to `mindcheck-pwa`), so there's no risk of overwriting or reading the wrong project link.
 - **Deploy command:** `npm run deploy:test`, which runs:
   1. `build:test` — Vite build with `VITE_TEST_BUILD=true` baked in (no `project.json` write needed, since targeting happens via env vars on the deploy step, not the filesystem)
