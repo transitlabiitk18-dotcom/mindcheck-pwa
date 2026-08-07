@@ -28,6 +28,8 @@ exports/
 MindCheck_Analysis/firebase-service-account.json
 MindCheck_Analysis/**/*.csv
 MindCheck_Analysis/**/*.png
+MindCheck_Analysis/mindcheck_longitudinal_analysis.ipynb
+MindCheck_Analysis/analysis1/mindcheck_correlation_analysis.ipynb
 .ipynb_checkpoints/
 
 # Dashboard Vercel output

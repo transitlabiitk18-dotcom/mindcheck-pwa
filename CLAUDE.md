@@ -123,3 +123,28 @@ Firebase config is read from `VITE_FIREBASE_*` env vars (set in `.env`; values a
 ### Vite Config Notes
 
 `vite.config.ts` defines path aliases for Radix UI components and Figma asset URLs. The chunk size warning threshold is set to 2000 KB due to the large Radix UI dependency footprint.
+
+## Activity event logging reference
+
+**Prerequisite:** `logUserActivity()` in `firebaseSync.ts` is a no-op unless the user has enabled cloud backup (`localStorage.mindcheck_cloud_backup_enabled === 'true'`) — activity events only reach Firestore for users who've opted in. Every write includes `event`, `metadata` (or `null`), plus server-added `date`, `local_hour`, `day_of_week`, `tz_offset_minutes`, `_ts`.
+
+### Guided vs. individual check-in sequencing
+
+Verified in `CheckInFlow.tsx`:
+
+- **Guided (full) check-in:** always all 4 questionnaires (PHQ-9, PSS, RSES, GAD-7), order randomly shuffled each session. Sequence: Q1 → G1 → Q2 → G2 → Q3 → G3 → Q4 → G4 → Journal → `guided_checkin_completed`. Game for each questionnaire comes from a separately shuffled `gameSequence`, indexed by `currentQuestionnaireIndex`.
+- **Individual check-in:** exactly 1 questionnaire, never expands. Sequence: Questionnaire → Game (randomly picked via `getRandomGameType()`, not from a sequence) → Journal → `individual_checkin_completed`.
+- In both flows, `questionnaire_completed` fires per questionnaire (4x guided, 1x individual), independent of the game step. The session-level completed event only fires after the journal step (write or skip) is reached — exiting early via the back button before reaching journal never fires a completion event, though already-finished questionnaires/games remain saved individually.
+- Skipping a game or skipping the journal does NOT block the session-level completed event — both are valid, normal paths to completion. Exception: in an individual check-in only, a skipped game does not get saved as a game record (no row in games data) — this does not apply to guided check-ins.
+
+### Full event type reference
+
+- **App usage:** `app_open` (any open), `first_app_open` (first-ever open), `tab_visit` (switching sections)
+- **Consent/sync:** `cloud_sync_enabled` (turning on cloud backup), `first_consent_shown` (misnamed — only fires on ACCEPT, not on modal impression; there's currently no way to measure consent-prompt impressions or declines)
+- **Starting a check-in:** `guided_checkin_started` (no metadata), `individual_checkin_started` (`{ questionnaire_type }`)
+- **Questionnaires:** `questionnaire_completed` (`{ questionnaire_type }`), fires once per questionnaire
+- **Games:** `game_played` (`{ game_type }`), `game_skipped` (no metadata — cannot tell guided vs. individual from this event alone, but adjacent events in the same session make it inferable)
+- **Journal:** `journal_written` (fires when an entry is written — no metadata inside a check-in flow at `CheckInFlow.tsx:313`; `{ source: 'standalone' }` when written outside a check-in flow at `App.tsx:308`), `journal_skipped` (no metadata)
+- **Finishing:** `guided_checkin_completed` / `individual_checkin_completed` (no metadata)
+- **Mood check-ins:** `ema_started` / `ema_completed` (`{ time_of_day }`)
+- **Support:** `support_resources_viewed` (no metadata)
