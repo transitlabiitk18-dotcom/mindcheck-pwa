@@ -18,6 +18,10 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0
 export const db   = getFirestore(app);
 export const auth = getAuth(app);
 
+// Set VITE_TEST_BUILD=true for tester/QA builds so their Firestore user docs
+// are tagged isTestUser: true and can be filtered out of participant analysis.
+export const IS_TEST_BUILD = import.meta.env.VITE_TEST_BUILD === 'true';
+
 // Eagerly start anonymous sign-in on module load so auth is ready by first interaction.
 signInAnonymously(auth).catch(() => undefined);
 

@@ -1,4 +1,4 @@
-import { db, getAuthUID } from '../firebase';
+import { db, getAuthUID, IS_TEST_BUILD } from '../firebase';
 import { doc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { getSensitiveValueSync } from './secureVault';
 
@@ -58,6 +58,7 @@ export async function uploadAllLocalData(): Promise<void> {
     // Only write consentAt on first enable — preserve original timestamp on re-enable
     cloudSyncConsentAt: existingData.cloudSyncConsentAt ?? serverTimestamp(),
     updatedAt: serverTimestamp(),
+    isTestUser: IS_TEST_BUILD,
     ...(notifPrefs?.frequency ? {
       notificationPrefs: {
         frequency:      notifPrefs.frequency,
@@ -184,6 +185,7 @@ export async function disableCloudSync(): Promise<void> {
     await setDoc(doc(db, 'users', userId), {
       cloudSyncEnabled: false,
       updatedAt: serverTimestamp(),
+      isTestUser: IS_TEST_BUILD,
     }, { merge: true });
   } catch {
     // user doc may not exist yet — safe to ignore

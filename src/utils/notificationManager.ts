@@ -76,7 +76,7 @@ export function computeNextNotificationAt(prefs: NotificationPrefs): number {
 export async function registerFCMToken(userId: string, prefs: NotificationPrefs): Promise<void> {
   if (!userId) return;
   try {
-    const [{ db, requestFCMToken }, { doc, setDoc }] = await Promise.all([
+    const [{ db, requestFCMToken, IS_TEST_BUILD }, { doc, setDoc }] = await Promise.all([
       import('../firebase'),
       import('firebase/firestore'),
     ]);
@@ -90,6 +90,7 @@ export async function registerFCMToken(userId: string, prefs: NotificationPrefs)
         fcmToken:        token,
         fcmRegistered:   true,
         fcmRegisteredAt: new Date(),
+        isTestUser:      IS_TEST_BUILD,
         'notificationPrefs.frequency':      prefs.frequency,
         'notificationPrefs.timePreference': prefs.timePreference,
         'notificationPrefs.reminders':      true,
@@ -148,7 +149,7 @@ export async function syncPrefsToFirestore(userId: string, prefs: NotificationPr
 export async function savePrefsToFirestore(userId: string, prefs: NotificationPrefs): Promise<void> {
   if (!userId) return;
   try {
-    const [{ db }, { doc, setDoc }] = await Promise.all([
+    const [{ db, IS_TEST_BUILD }, { doc, setDoc }] = await Promise.all([
       import('../firebase'),
       import('firebase/firestore'),
     ]);
@@ -160,6 +161,7 @@ export async function savePrefsToFirestore(userId: string, prefs: NotificationPr
         'notificationPrefs.frequency':      prefs.frequency,
         'notificationPrefs.timePreference': prefs.timePreference,
         'notificationPrefs.reminders':      prefs.reminders,
+        isTestUser: IS_TEST_BUILD,
         updatedAt: new Date(),
       },
       { merge: true }
