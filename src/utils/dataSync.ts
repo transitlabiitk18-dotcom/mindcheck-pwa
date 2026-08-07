@@ -121,12 +121,13 @@ function enqueueSupportFollowup(response: SupportFollowupResponse): void {
 }
 
 async function writeSupportFollowupToFirestore(response: SupportFollowupResponse): Promise<void> {
-  const { db } = await import('../firebase');
+  const { db, IS_TEST_BUILD } = await import('../firebase');
   const userId = await getUserId();
   // Distinct collection (users/{uid}/supportFollowup) — structurally separate from
   // the questionnaires/games/journal/daylogs collections gated behind Cloud Backup.
   await setDoc(doc(db, 'users', userId, 'supportFollowup', 'response'), {
     ...response,
+    isTestUser: IS_TEST_BUILD,
     _ts: serverTimestamp(),
   }, { merge: true });
 }
