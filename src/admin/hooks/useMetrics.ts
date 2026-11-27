@@ -1,8 +1,6 @@
 import { useState, useEffect } from 'react';
-import { db, collection, getDocs, query, where } from '../firebase-admin';
-import { EXCLUDE_BEFORE_DATE, MANUAL_EXCLUDE_UIDS } from '../testUserExclusions';
-
-const TEST_EXCLUDE_CUTOFF = new Date(EXCLUDE_BEFORE_DATE + 'T00:00:00Z');
+import { db, collection, collectionGroup, getDocs } from '../firebase-admin';
+import { LAUNCH_CUTOFF, MANUAL_EXCLUDE_UIDS } from '../testUserExclusions';
 
 export interface UserSubmission {
   uid: string;
@@ -33,13 +31,64 @@ export interface EmaEntry {
   responses: Record<string, string | number>;
 }
 
-function extractDate(docId: string, tsField?: any): string {
+export interface SupportFollowupEntry {
+  uid: string;
+  response: 'yes' | 'no';
+  answeredAt: Date | null;
+  /** false = user answered but has no users/{uid} profile doc (never enabled sync or notifications) */
+  hasUserDoc: boolean;
+}
+
+export interface SupportFollowupMetrics {
+  yes: number;
+  no: number;
+  entries: SupportFollowupEntry[];
+  /** 'full' = collection-group query succeeded (includes users without a profile doc).
+   *  'partial' = only users listed in the users collection could be read. */
+  coverage: 'full' | 'partial';
+  coverageError?: string;
+}
+
+export interface ExclusionSummary {
+  manualUid: string[];
+  testFlag: string[];
+  preLaunch: string[];
+}
+
+// ── Timestamp helpers ─────────────────────────────────────────────────────────
+
+/** Doc IDs are `{epochMs}-{suffix}`; returns epoch ms or null. */
+function tsFromDocId(docId: string): number | null {
   const lastDash = docId.lastIndexOf('-');
   const tsStr = lastDash > 0 ? docId.slice(0, lastDash) : '';
-  if (tsStr && /^\d+$/.test(tsStr)) {
-    return new Date(parseInt(tsStr)).toISOString().slice(0, 10);
+  if (tsStr && /^\d{10,}$/.test(tsStr)) {
+    const n = parseInt(tsStr);
+    return isNaN(n) ? null : n;
   }
-  return tsField?.toDate?.()?.toISOString?.()?.slice(0, 10) ?? '';
+  return null;
+}
+
+/** Firestore Timestamp | Date | ISO string | 'YYYY-MM-DD' → epoch ms or null. */
+function toMs(v: any): number | null {
+  if (!v) return null;
+  if (typeof v.toDate === 'function') return v.toDate().getTime();
+  if (v instanceof Date) return isNaN(v.getTime()) ? null : v.getTime();
+  if (typeof v === 'string') {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T00:00:00+05:30`) : new Date(v);
+    return isNaN(d.getTime()) ? null : d.getTime();
+  }
+  return null;
+}
+
+function extractDate(docId: string, tsField?: any): string {
+  const ms = tsFromDocId(docId) ?? toMs(tsField);
+  return ms != null ? new Date(ms).toISOString().slice(0, 10) : '';
+}
+
+function minMs(values: (number | null)[]): number | null {
+  let m: number | null = null;
+  for (const v of values) if (v != null && (m == null || v < m)) m = v;
+  return m;
 }
 
 export interface DashboardMetrics {
@@ -77,9 +126,15 @@ export interface DashboardMetrics {
   emaSessions: number;
   emaByTimeSlot: Record<string, number>;
   emaEntries: EmaEntry[];
+  // Support follow-up
+  supportFollowup: SupportFollowupMetrics;
   // Users list
   users: UserRecord[];
-  testUsersExcluded: number;
+  exclusions: ExclusionSummary;
+  /** Included users hidden only by the UI "first seen from" date picker */
+  hiddenByDateFilter: number;
+  /** Number of per-user subcollection reads that failed (data from those is missing) */
+  failedReads: number;
   loading: boolean;
   error: string | null;
   lastUpdated: Date | null;
@@ -89,6 +144,7 @@ export interface UserRecord {
   uid: string;
   cloudSyncEnabled: boolean;
   cloudSyncConsentAt: any;
+  firstSeenAt: Date | null;
   fcmToken: boolean;
   fcmRegistered: boolean;
   notificationPrefs: {
@@ -127,12 +183,44 @@ const EMPTY: DashboardMetrics = {
   emaSessions: 0,
   emaByTimeSlot: {},
   emaEntries: [],
+  supportFollowup: { yes: 0, no: 0, entries: [], coverage: 'partial' },
   users: [],
-  testUsersExcluded: 0,
+  exclusions: { manualUid: [], testFlag: [], preLaunch: [] },
+  hiddenByDateFilter: 0,
+  failedReads: 0,
   loading: true,
   error: null,
   lastUpdated: null,
 };
+
+type RawDoc = { id: string; data: any };
+
+interface RawUser {
+  uid: string;
+  data: any;
+  activity: RawDoc[];
+  questionnaires: RawDoc[];
+  games: RawDoc[];
+  journal: RawDoc[];
+  daylogs: RawDoc[];
+  support: any | null;
+}
+
+const SUBCOLLECTIONS = ['activity', 'questionnaires', 'games', 'journal', 'daylogs', 'supportFollowup'] as const;
+
+/** Earliest timestamp seen anywhere for this user. */
+function computeFirstSeen(u: RawUser): number | null {
+  const candidates: (number | null)[] = [
+    toMs(u.data.cloudSyncConsentAt),
+    toMs(u.data.fcmRegisteredAt),
+    toMs(u.support?.answeredAt),
+  ];
+  for (const a of u.activity) candidates.push(toMs(a.data._ts) ?? toMs(a.data.date));
+  for (const col of [u.questionnaires, u.games, u.journal, u.daylogs]) {
+    for (const d of col) candidates.push(tsFromDocId(d.id) ?? toMs(d.data._ts));
+  }
+  return minMs(candidates);
+}
 
 export function useMetrics(fromDate?: string) {
   const [metrics, setMetrics] = useState<DashboardMetrics>(EMPTY);
@@ -140,11 +228,67 @@ export function useMetrics(fromDate?: string) {
   const load = async () => {
     setMetrics(prev => ({ ...prev, loading: true, error: null }));
     try {
-      const { auth } = await import('../firebase-admin');
-      console.log('[Admin] current user:', auth.currentUser?.email, auth.currentUser?.uid, 'isAnon:', auth.currentUser?.isAnonymous);
       const usersSnap = await getDocs(collection(db, 'users'));
       console.log('[Admin] users fetched:', usersSnap.size);
 
+      // ── Phase 1: fetch everything per user ────────────────────────────────
+      let failedReads = 0;
+      const rawUsers: RawUser[] = await Promise.all(usersSnap.docs.map(async userDoc => {
+        const uid = userDoc.id;
+        const results = await Promise.all(SUBCOLLECTIONS.map(col =>
+          getDocs(collection(db, 'users', uid, col))
+            .then(s => s.docs.map(d => ({ id: d.id, data: d.data() })))
+            .catch(err => {
+              failedReads++;
+              console.warn(`[Admin] failed to read users/${uid}/${col}:`, err?.message);
+              return [] as RawDoc[];
+            })
+        ));
+        const [activity, questionnaires, games, journal, daylogs, support] = results;
+        return {
+          uid,
+          data: userDoc.data(),
+          activity, questionnaires, games, journal, daylogs,
+          support: support.find(d => d.id === 'response')?.data ?? null,
+        };
+      }));
+
+      // Support follow-up is written for ALL users (not gated by cloud backup), and
+      // writing a subcollection doc does not create the parent users/{uid} doc —
+      // so users who never enabled sync/notifications are invisible to the loop above.
+      // A collection-group query catches them, if Firestore rules allow it.
+      let supportCoverage: 'full' | 'partial' = 'partial';
+      let supportCoverageError: string | undefined;
+      const orphanSupport: { uid: string; data: any }[] = [];
+      try {
+        const cg = await getDocs(collectionGroup(db, 'supportFollowup'));
+        const known = new Set(rawUsers.map(u => u.uid));
+        for (const d of cg.docs) {
+          const uid = d.ref.parent.parent?.id;
+          if (uid && !known.has(uid) && d.id === 'response') orphanSupport.push({ uid, data: d.data() });
+        }
+        supportCoverage = 'full';
+      } catch (err: any) {
+        supportCoverageError = err?.message ?? String(err);
+        console.warn('[Admin] supportFollowup collection-group query failed:', supportCoverageError);
+      }
+
+      // ── Phase 2: inclusion rules ──────────────────────────────────────────
+      const exclusions: ExclusionSummary = { manualUid: [], testFlag: [], preLaunch: [] };
+      const fromCutoff = fromDate ? new Date(`${fromDate}T00:00:00+05:30`).getTime() : null;
+      let hiddenByDateFilter = 0;
+
+      const included: { u: RawUser; firstSeen: number | null }[] = [];
+      for (const u of rawUsers) {
+        if (MANUAL_EXCLUDE_UIDS.includes(u.uid)) { exclusions.manualUid.push(u.uid); continue; }
+        if (u.data.isTestUser === true || u.support?.isTestUser === true) { exclusions.testFlag.push(u.uid); continue; }
+        const firstSeen = computeFirstSeen(u);
+        if (firstSeen != null && firstSeen < LAUNCH_CUTOFF.getTime()) { exclusions.preLaunch.push(u.uid); continue; }
+        if (fromCutoff != null && firstSeen != null && firstSeen < fromCutoff) { hiddenByDateFilter++; continue; }
+        included.push({ u, firstSeen });
+      }
+
+      // ── Phase 3: aggregate over included users only ───────────────────────
       const users: UserRecord[] = [];
       let cloudSyncEnabled = 0;
       let cloudSyncDisabled = 0;
@@ -158,7 +302,6 @@ export function useMetrics(fromDate?: string) {
       let guidedCompleted = 0;
       let individualCompleted = 0;
 
-      // Questionnaire accumulators
       const questionnaireCompletions: Record<string, number> = {};
       const questionnaireSeverity: Record<string, Record<string, number>> = {};
       const questionnaireScoreSum: Record<string, number> = {};
@@ -167,13 +310,11 @@ export function useMetrics(fromDate?: string) {
       const questionnaireItemCounts: Record<string, number[]> = {};
       const questionnaireSubmissions: Record<string, UserSubmission[]> = {};
 
-      // Game accumulators
       const gamesPlayed: Record<string, number> = {};
       const gameSums: Record<string, Record<string, number>> = {};
       const gameCounts: Record<string, number> = {};
       const gameSubmissions: Record<string, GameSession[]> = {};
 
-      // Journal & EMA accumulators
       let journalTotal = 0;
       let journalWrittenGuided = 0;
       const journalEntries: JournalEntry[] = [];
@@ -181,27 +322,16 @@ export function useMetrics(fromDate?: string) {
       const emaByTimeSlot: Record<string, number> = {};
       const emaEntries: EmaEntry[] = [];
 
-      const activityFetches: Promise<void>[] = [];
-      let testUsersExcluded = 0;
+      const supportEntries: SupportFollowupEntry[] = [];
 
-      for (const userDoc of usersSnap.docs) {
-        const data = userDoc.data();
-        const uid = userDoc.id;
-        const consentAt = data.cloudSyncConsentAt?.toDate?.();
-
-        // Permanent pre-launch test user exclusion — not overridable by the UI date picker
-        if (MANUAL_EXCLUDE_UIDS.includes(uid)) { testUsersExcluded++; continue; }
-        if (consentAt && consentAt < TEST_EXCLUDE_CUTOFF) { testUsersExcluded++; continue; }
-
-        // UI date picker filter (applied on top of the permanent exclusion)
-        if (fromDate && consentAt) {
-          if (consentAt < new Date(fromDate + 'T00:00:00Z')) continue;
-        }
+      for (const { u, firstSeen } of included) {
+        const { uid, data } = u;
 
         users.push({
-          uid: userDoc.id,
+          uid,
           cloudSyncEnabled: data.cloudSyncEnabled ?? false,
-          cloudSyncConsentAt: consentAt,
+          cloudSyncConsentAt: data.cloudSyncConsentAt?.toDate?.(),
+          firstSeenAt: firstSeen != null ? new Date(firstSeen) : null,
           fcmToken: !!data.fcmToken,
           fcmRegistered: data.fcmRegistered ?? false,
           notificationPrefs: data.notificationPrefs ?? {},
@@ -220,145 +350,132 @@ export function useMetrics(fromDate?: string) {
         const time = data.notificationPrefs?.timePreference;
         if (time) notifTimePreference[time] = (notifTimePreference[time] ?? 0) + 1;
 
-        // Activity subcollection
-        activityFetches.push(
-          getDocs(collection(db, 'users', uid, 'activity')).then(actSnap => {
-            for (const actDoc of actSnap.docs) {
-              const a = actDoc.data();
-              const date = a.date ?? '';
-              if (a.event === 'app_open') {
-                appOpensByDate[date] = (appOpensByDate[date] ?? 0) + 1;
-              }
-              if (a.event === 'tab_visit' && a.metadata?.tab) {
-                const tab = a.metadata.tab;
-                tabVisits[tab] = (tabVisits[tab] ?? 0) + 1;
-              }
-              if (a.event === 'first_consent_shown' && a.metadata?.source) {
-                const src = a.metadata.source;
-                consentSources[src] = (consentSources[src] ?? 0) + 1;
-              }
-              if (a.event === 'guided_checkin_completed') guidedCompleted++;
-              if (a.event === 'individual_checkin_completed') individualCompleted++;
+        // Activity
+        for (const { data: a } of u.activity) {
+          const date = a.date ?? '';
+          if (a.event === 'app_open') appOpensByDate[date] = (appOpensByDate[date] ?? 0) + 1;
+          if (a.event === 'tab_visit' && a.metadata?.tab) {
+            tabVisits[a.metadata.tab] = (tabVisits[a.metadata.tab] ?? 0) + 1;
+          }
+          if (a.event === 'first_consent_shown' && a.metadata?.source) {
+            consentSources[a.metadata.source] = (consentSources[a.metadata.source] ?? 0) + 1;
+          }
+          if (a.event === 'guided_checkin_completed') guidedCompleted++;
+          if (a.event === 'individual_checkin_completed') individualCompleted++;
+        }
+
+        // Questionnaires
+        for (const d of u.questionnaires) {
+          const q = d.data;
+          const qt = q.questionnaire_type as string;
+          if (!qt) continue;
+
+          questionnaireCompletions[qt] = (questionnaireCompletions[qt] ?? 0) + 1;
+
+          const sev = q.severity_label as string;
+          if (sev) {
+            if (!questionnaireSeverity[qt]) questionnaireSeverity[qt] = {};
+            questionnaireSeverity[qt][sev] = (questionnaireSeverity[qt][sev] ?? 0) + 1;
+          }
+
+          if (typeof q.total_score === 'number') {
+            questionnaireScoreSum[qt] = (questionnaireScoreSum[qt] ?? 0) + q.total_score;
+            questionnaireScoreCount[qt] = (questionnaireScoreCount[qt] ?? 0) + 1;
+          }
+
+          if (Array.isArray(q.individual_question_scores)) {
+            if (!questionnaireItemSums[qt]) questionnaireItemSums[qt] = [];
+            if (!questionnaireItemCounts[qt]) questionnaireItemCounts[qt] = [];
+            (q.individual_question_scores as number[]).forEach((score, i) => {
+              questionnaireItemSums[qt][i] = (questionnaireItemSums[qt][i] ?? 0) + score;
+              questionnaireItemCounts[qt][i] = (questionnaireItemCounts[qt][i] ?? 0) + 1;
+            });
+          }
+
+          if (!questionnaireSubmissions[qt]) questionnaireSubmissions[qt] = [];
+          questionnaireSubmissions[qt].push({
+            uid,
+            date: extractDate(d.id, q._ts),
+            total_score: typeof q.total_score === 'number' ? q.total_score : 0,
+            severity_label: q.severity_label ?? '',
+            individual_question_scores: Array.isArray(q.individual_question_scores)
+              ? q.individual_question_scores
+              : [],
+          });
+        }
+
+        // Games
+        for (const d of u.games) {
+          const g = d.data;
+          const gt = g.game_type as string;
+          if (!gt || !g.played) continue;
+
+          gamesPlayed[gt] = (gamesPlayed[gt] ?? 0) + 1;
+          gameCounts[gt] = (gameCounts[gt] ?? 0) + 1;
+
+          const m = g.metrics ?? {};
+          if (!gameSums[gt]) gameSums[gt] = {};
+          const sessionMetrics: Record<string, number> = {};
+          for (const [k, v] of Object.entries(m)) {
+            if (typeof v === 'number') {
+              gameSums[gt][k] = (gameSums[gt][k] ?? 0) + v;
+              sessionMetrics[k] = v;
             }
-          }).catch(() => undefined)
-        );
+          }
+          if (!gameSubmissions[gt]) gameSubmissions[gt] = [];
+          gameSubmissions[gt].push({ uid, date: extractDate(d.id, g._ts), gameType: gt, metrics: sessionMetrics });
+        }
 
-        // Questionnaires subcollection
-        activityFetches.push(
-          getDocs(collection(db, 'users', uid, 'questionnaires')).then(snap => {
-            for (const d of snap.docs) {
-              const q = d.data();
-              const qt = q.questionnaire_type as string;
-              if (!qt) continue;
+        // Journal
+        journalTotal += u.journal.length;
+        for (const d of u.journal) {
+          const j = d.data;
+          if (j.checkin_type === 'guided') journalWrittenGuided++;
+          journalEntries.push({
+            uid,
+            date: extractDate(d.id, j._ts),
+            checkinType: j.checkin_type ?? '',
+            mood: typeof j.mood === 'string' ? j.mood : undefined,
+          });
+        }
 
-              questionnaireCompletions[qt] = (questionnaireCompletions[qt] ?? 0) + 1;
-
-              const sev = q.severity_label as string;
-              if (sev) {
-                if (!questionnaireSeverity[qt]) questionnaireSeverity[qt] = {};
-                questionnaireSeverity[qt][sev] = (questionnaireSeverity[qt][sev] ?? 0) + 1;
-              }
-
-              if (typeof q.total_score === 'number') {
-                questionnaireScoreSum[qt] = (questionnaireScoreSum[qt] ?? 0) + q.total_score;
-                questionnaireScoreCount[qt] = (questionnaireScoreCount[qt] ?? 0) + 1;
-              }
-
-              if (Array.isArray(q.individual_question_scores)) {
-                if (!questionnaireItemSums[qt]) questionnaireItemSums[qt] = [];
-                if (!questionnaireItemCounts[qt]) questionnaireItemCounts[qt] = [];
-                (q.individual_question_scores as number[]).forEach((score, i) => {
-                  questionnaireItemSums[qt][i] = (questionnaireItemSums[qt][i] ?? 0) + score;
-                  questionnaireItemCounts[qt][i] = (questionnaireItemCounts[qt][i] ?? 0) + 1;
-                });
-              }
-
-              // Raw submission for user table — date from doc ID (original check-in timestamp)
-              const lastDash = d.id.lastIndexOf('-');
-              const tsStr = lastDash > 0 ? d.id.slice(0, lastDash) : '';
-              const dateStr = tsStr && /^\d+$/.test(tsStr)
-                ? new Date(parseInt(tsStr)).toISOString().slice(0, 10)
-                : (q._ts?.toDate?.()?.toISOString?.()?.slice(0, 10) ?? '');
-              if (!questionnaireSubmissions[qt]) questionnaireSubmissions[qt] = [];
-              questionnaireSubmissions[qt].push({
-                uid,
-                date: dateStr,
-                total_score: typeof q.total_score === 'number' ? q.total_score : 0,
-                severity_label: q.severity_label ?? '',
-                individual_question_scores: Array.isArray(q.individual_question_scores)
-                  ? q.individual_question_scores
-                  : [],
-              });
+        // Daylogs (EMA)
+        emaSessions += u.daylogs.length;
+        for (const d of u.daylogs) {
+          const dl = d.data;
+          const slot = (dl.time_of_day as string) ?? 'unknown';
+          emaByTimeSlot[slot] = (emaByTimeSlot[slot] ?? 0) + 1;
+          const responses: Record<string, string | number> = {};
+          for (const [k, v] of Object.entries(dl)) {
+            if (k !== 'time_of_day' && k !== '_ts' && (typeof v === 'string' || typeof v === 'number')) {
+              responses[k] = v;
             }
-          }).catch(() => undefined)
-        );
+          }
+          emaEntries.push({ uid, date: extractDate(d.id, dl._ts), timeOfDay: slot, responses });
+        }
 
-        // Games subcollection
-        activityFetches.push(
-          getDocs(collection(db, 'users', uid, 'games')).then(snap => {
-            for (const d of snap.docs) {
-              const g = d.data();
-              const gt = g.game_type as string;
-              if (!gt || !g.played) continue;
-
-              gamesPlayed[gt] = (gamesPlayed[gt] ?? 0) + 1;
-              gameCounts[gt] = (gameCounts[gt] ?? 0) + 1;
-
-              const m = g.metrics ?? {};
-              if (!gameSums[gt]) gameSums[gt] = {};
-              const sessionMetrics: Record<string, number> = {};
-              for (const [k, v] of Object.entries(m)) {
-                if (typeof v === 'number') {
-                  gameSums[gt][k] = (gameSums[gt][k] ?? 0) + v;
-                  sessionMetrics[k] = v;
-                }
-              }
-              if (!gameSubmissions[gt]) gameSubmissions[gt] = [];
-              gameSubmissions[gt].push({ uid, date: extractDate(d.id, g._ts), gameType: gt, metrics: sessionMetrics });
-            }
-          }).catch(() => undefined)
-        );
-
-        // Journal subcollection
-        activityFetches.push(
-          getDocs(collection(db, 'users', uid, 'journal')).then(snap => {
-            journalTotal += snap.size;
-            for (const d of snap.docs) {
-              const j = d.data();
-              if (j.checkin_type === 'guided') journalWrittenGuided++;
-              journalEntries.push({
-                uid,
-                date: extractDate(d.id, j._ts),
-                checkinType: j.checkin_type ?? '',
-                mood: typeof j.mood === 'string' ? j.mood : undefined,
-              });
-            }
-          }).catch(() => undefined)
-        );
-
-        // Daylogs (EMA) subcollection
-        activityFetches.push(
-          getDocs(collection(db, 'users', uid, 'daylogs')).then(snap => {
-            emaSessions += snap.size;
-            for (const d of snap.docs) {
-              const dl = d.data();
-              const slot = (dl.time_of_day as string) ?? 'unknown';
-              emaByTimeSlot[slot] = (emaByTimeSlot[slot] ?? 0) + 1;
-              const responses: Record<string, string | number> = {};
-              for (const [k, v] of Object.entries(dl)) {
-                if (k !== 'time_of_day' && k !== '_ts' && (typeof v === 'string' || typeof v === 'number')) {
-                  responses[k] = v;
-                }
-              }
-              emaEntries.push({ uid, date: extractDate(d.id, dl._ts), timeOfDay: slot, responses });
-            }
-          }).catch(() => undefined)
-        );
+        // Support follow-up
+        const r = u.support?.response;
+        if (r === 'yes' || r === 'no') {
+          const ms = toMs(u.support.answeredAt) ?? toMs(u.support._ts);
+          supportEntries.push({ uid, response: r, answeredAt: ms != null ? new Date(ms) : null, hasUserDoc: true });
+        }
       }
 
-      await Promise.allSettled(activityFetches);
+      // Support responses from users with no users/{uid} doc — same three rules,
+      // with answeredAt standing in for first-seen.
+      for (const { uid, data } of orphanSupport) {
+        if (MANUAL_EXCLUDE_UIDS.includes(uid)) { exclusions.manualUid.push(uid); continue; }
+        if (data.isTestUser === true) { exclusions.testFlag.push(uid); continue; }
+        const ms = toMs(data.answeredAt) ?? toMs(data._ts);
+        if (ms != null && ms < LAUNCH_CUTOFF.getTime()) { exclusions.preLaunch.push(uid); continue; }
+        if (fromCutoff != null && ms != null && ms < fromCutoff) continue;
+        if (data.response === 'yes' || data.response === 'no') {
+          supportEntries.push({ uid, response: data.response, answeredAt: ms != null ? new Date(ms) : null, hasUserDoc: false });
+        }
+      }
 
-      // Compute questionnaire means
+      // ── Means ─────────────────────────────────────────────────────────────
       const questionnaireMeanScore: Record<string, number> = {};
       for (const qt of Object.keys(questionnaireScoreSum)) {
         const count = questionnaireScoreCount[qt] ?? 0;
@@ -373,7 +490,6 @@ export function useMetrics(fromDate?: string) {
         });
       }
 
-      // Compute game means
       const gameMeans: Record<string, Record<string, number>> = {};
       for (const gt of Object.keys(gameSums)) {
         const count = gameCounts[gt] ?? 0;
@@ -412,8 +528,17 @@ export function useMetrics(fromDate?: string) {
         emaSessions,
         emaByTimeSlot,
         emaEntries,
+        supportFollowup: {
+          yes: supportEntries.filter(e => e.response === 'yes').length,
+          no: supportEntries.filter(e => e.response === 'no').length,
+          entries: supportEntries,
+          coverage: supportCoverage,
+          coverageError: supportCoverageError,
+        },
         users,
-        testUsersExcluded,
+        exclusions,
+        hiddenByDateFilter,
+        failedReads,
         loading: false,
         error: null,
         lastUpdated: new Date(),

@@ -92,8 +92,8 @@ export function UsersTable({ users }: Props) {
     result.sort((a, b) => {
       let va: any, vb: any;
       if (sortBy === 'date') {
-        va = a.cloudSyncConsentAt?.getTime?.() ?? 0;
-        vb = b.cloudSyncConsentAt?.getTime?.() ?? 0;
+        va = a.firstSeenAt?.getTime?.() ?? 0;
+        vb = b.firstSeenAt?.getTime?.() ?? 0;
       } else if (sortBy === 'frequency') {
         va = a.notificationPrefs?.frequency ?? '';
         vb = b.notificationPrefs?.frequency ?? '';
@@ -139,8 +139,9 @@ export function UsersTable({ users }: Props) {
             <tr>
               <th className="text-left px-4 py-2 text-[#8d654c]/70 font-semibold">UID</th>
               <th className="text-left px-4 py-2 text-[#8d654c]/70 font-semibold cursor-pointer" onClick={() => toggleSort('date')}>
-                Consent Date <SortIcon col="date" />
+                First Seen <SortIcon col="date" />
               </th>
+              <th className="text-left px-4 py-2 text-[#8d654c]/70 font-semibold">Consent Date</th>
               <th className="text-left px-4 py-2 text-[#8d654c]/70 font-semibold">Cloud Sync</th>
               <th className="text-left px-4 py-2 text-[#8d654c]/70 font-semibold">Reminders</th>
               <th className="text-left px-4 py-2 text-[#8d654c]/70 font-semibold cursor-pointer" onClick={() => toggleSort('frequency')}>
@@ -186,7 +187,8 @@ export function UsersTable({ users }: Props) {
             {filtered.map(u => (
               <tr key={u.uid} className="hover:bg-[#ece5de]/20">
                 <td className="px-4 py-3"><CopyUID uid={u.uid} /></td>
-                <td className="px-4 py-3 text-[#8d654c]">{fmt(u.cloudSyncConsentAt)}</td>
+                <td className="px-4 py-3 text-[#8d654c]">{fmt(u.firstSeenAt)}</td>
+                <td className="px-4 py-3 text-[#8d654c]/60">{fmt(u.cloudSyncConsentAt)}</td>
                 <td className="px-4 py-3">
                   <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${u.cloudSyncEnabled ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-500'}`}>
                     {u.cloudSyncEnabled ? 'ON' : 'OFF'}

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
 import { useMetrics } from '../hooks/useMetrics';
-import type { UserSubmission, GameSession, JournalEntry, EmaEntry } from '../hooks/useMetrics';
+import type { UserSubmission, GameSession, JournalEntry, EmaEntry, DashboardMetrics } from '../hooks/useMetrics';
+import { LAUNCH_DATE, MANUAL_EXCLUDE_UIDS, SUPPORT_FOLLOWUP_QUESTION } from '../testUserExclusions';
 import { StatCard } from './StatCard';
 import { SimpleBarChart } from './BarChart';
 import { UsersTable } from './UsersTable';
@@ -208,12 +209,66 @@ const JOURNAL_SORT_OPTIONS = [
 
 // ── Tab type ──────────────────────────────────────────────────────────────────
 
-type Tab = 'overview' | 'notifications' | 'activity' | 'questionnaires' | 'games' | 'users';
+type Tab = 'overview' | 'notifications' | 'activity' | 'questionnaires' | 'games' | 'support' | 'users';
 
 const TAB_DISPLAY: Record<Tab, string> = {
   overview: 'Overview', notifications: 'Notifications', activity: 'Activity',
-  questionnaires: 'Questionnaires', games: 'Games & EMA', users: 'Users',
+  questionnaires: 'Questionnaires', games: 'Games & EMA', support: 'Support Follow-up', users: 'Users',
 };
+
+// ── Inclusion criteria panel ──────────────────────────────────────────────────
+
+function fmtDate(d: Date | null): string {
+  return d ? d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '—';
+}
+
+function InclusionCriteria({ metrics, fromDate }: { metrics: DashboardMetrics; fromDate: string }) {
+  const ex = metrics.exclusions;
+  const total = ex.manualUid.length + ex.testFlag.length + ex.preLaunch.length;
+  const rows: { rule: string; detail: string; count: number }[] = [
+    {
+      rule: 'Launch date',
+      detail: `Exclude users first seen before ${fmtDate(new Date(`${LAUNCH_DATE}T00:00:00+05:30`))} (IST). First seen = earliest of cloud-sync consent, FCM registration, any activity event, any questionnaire/game/journal/day-log entry, or support follow-up answer.`,
+      count: ex.preLaunch.length,
+    },
+    {
+      rule: 'Test build flag',
+      detail: 'Exclude users whose profile (or support follow-up record) has isTestUser = true — written by the mindcheck-pwa-test build.',
+      count: ex.testFlag.length,
+    },
+    {
+      rule: 'Known tester IDs',
+      detail: `Exclude ${MANUAL_EXCLUDE_UIDS.length} hard-coded tester UIDs (src/admin/testUserExclusions.ts).`,
+      count: ex.manualUid.length,
+    },
+  ];
+  return (
+    <div className="bg-white rounded-2xl p-5 shadow-sm">
+      <div className="flex items-baseline justify-between mb-3">
+        <h3 className="font-semibold text-[#8d654c]">Inclusion criteria (applied to every tab &amp; export)</h3>
+        <span className="text-xs text-[#8d654c]/50">{total} excluded · {metrics.totalUsers} included</span>
+      </div>
+      <table className="w-full text-sm">
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.rule} className="border-t border-[#ece5de] align-top">
+              <td className="py-2 pr-4 font-semibold text-[#8d654c] whitespace-nowrap">{r.rule}</td>
+              <td className="py-2 pr-4 text-[#8d654c]/70">{r.detail}</td>
+              <td className="py-2 text-right font-semibold text-[#ef4444] whitespace-nowrap">−{r.count}</td>
+            </tr>
+          ))}
+          {fromDate && (
+            <tr className="border-t border-[#ece5de] align-top">
+              <td className="py-2 pr-4 font-semibold text-[#8d654c] whitespace-nowrap">Date picker</td>
+              <td className="py-2 pr-4 text-[#8d654c]/70">Hiding users first seen before {fmtDate(new Date(`${fromDate}T00:00:00+05:30`))} (view filter, not an exclusion).</td>
+              <td className="py-2 text-right font-semibold text-[#8d654c]/60 whitespace-nowrap">−{metrics.hiddenByDateFilter}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 // ── Vertical bar chart (ordered, no sort) ─────────────────────────────────────
 
@@ -621,9 +676,10 @@ export function AdminDashboard({ user, onSignOut }: Props) {
 
         {/* Date filter */}
         <div className="max-w-7xl mx-auto px-6 pb-3 flex items-center gap-3">
-          <label className="text-xs text-[#8d654c]/60 font-medium">Show users created from:</label>
+          <label className="text-xs text-[#8d654c]/60 font-medium">Show users first seen from:</label>
           <input
             type="date"
+            min={LAUNCH_DATE}
             value={fromDate}
             onChange={e => setFromDate(e.target.value)}
             className="text-xs px-3 py-1.5 rounded-lg border border-[#ddc4af]/40 bg-white text-[#8d654c] focus:outline-none focus:border-[#ffb757]"
@@ -659,12 +715,17 @@ export function AdminDashboard({ user, onSignOut }: Props) {
             Error: {metrics.error}
           </div>
         )}
+        {!metrics.loading && metrics.failedReads > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-amber-700 text-sm">
+            Warning: {metrics.failedReads} data read{metrics.failedReads !== 1 ? 's' : ''} failed — some users' entries may be missing from these numbers. Click Refresh to retry.
+          </div>
+        )}
 
         {/* ── OVERVIEW ─────────────────────────────────────────────────── */}
         {activeTab === 'overview' && (
           <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <StatCard label="Total Users" value={metrics.totalUsers} sub="opted-in to cloud sync" />
+              <StatCard label="Total Users" value={metrics.totalUsers} sub="real participants (sync ON + OFF)" />
               <StatCard label="Cloud Sync ON" value={metrics.cloudSyncEnabled} sub={pct(metrics.cloudSyncEnabled)} color="#22c55e" />
               <StatCard label="Cloud Sync OFF" value={metrics.cloudSyncDisabled} sub={pct(metrics.cloudSyncDisabled)} color="#ef4444" />
               <StatCard label="Guided Check-ins" value={metrics.guidedCompleted} sub="completed" color="#8d654c" />
@@ -692,11 +753,7 @@ export function AdminDashboard({ user, onSignOut }: Props) {
                 </div>
               )}
             </div>
-            {metrics.testUsersExcluded > 0 && (
-              <p className="text-xs text-[#8d654c]/40 text-right">
-                {metrics.testUsersExcluded} test user{metrics.testUsersExcluded !== 1 ? 's' : ''} excluded from this dataset
-              </p>
-            )}
+            <InclusionCriteria metrics={metrics} fromDate={fromDate} />
           </>
         )}
 
@@ -1141,6 +1198,76 @@ export function AdminDashboard({ user, onSignOut }: Props) {
             })()}
           </>
         )}
+
+        {/* ── SUPPORT FOLLOW-UP ────────────────────────────────────────── */}
+        {activeTab === 'support' && (() => {
+          const sf = metrics.supportFollowup;
+          const total = sf.yes + sf.no;
+          const p = (n: number) => total > 0 ? `${Math.round((n / total) * 100)}%` : '0%';
+          const entries = [...sf.entries].sort((a, b) => (b.answeredAt?.getTime() ?? 0) - (a.answeredAt?.getTime() ?? 0));
+          const exportCSV = () => downloadCSV(
+            `support_followup_${new Date().toISOString().slice(0, 10)}.csv`,
+            [['UID', 'Response', 'Answered At (ISO)', 'Has Profile Doc'],
+             ...entries.map(e => [e.uid, e.response, e.answeredAt?.toISOString() ?? '', e.hasUserDoc ? 'yes' : 'no'])],
+          );
+          return (
+            <>
+              <div className="bg-white rounded-2xl p-5 shadow-sm">
+                <p className="text-xs font-semibold text-[#8d654c]/50 uppercase tracking-wide">Support follow-up question</p>
+                <h2 className="text-lg font-semibold text-[#8d654c] mt-1">“{SUPPORT_FOLLOWUP_QUESTION}”</h2>
+                <p className="text-xs text-[#8d654c]/50 mt-1">Asked once per user on the Home screen.</p>
+              </div>
+              {sf.coverage === 'partial' && !metrics.loading && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-amber-700 text-sm">
+                  Partial coverage: only users with a profile record (cloud sync or notifications set up) are counted.
+                  Users who answered but never set up either can't be read — Firestore rules block the collection-group query
+                  {sf.coverageError ? ` (${sf.coverageError})` : ''}.
+                </div>
+              )}
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <StatCard label="Answered" value={total} sub="total responses" color="#8d654c" />
+                <StatCard label="Yes" value={sf.yes} sub={p(sf.yes)} color="#22c55e" />
+                <StatCard label="No" value={sf.no} sub={p(sf.no)} color="#ef4444" />
+              </div>
+              <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-[#ece5de] flex items-center justify-between">
+                  <h3 className="font-semibold text-[#8d654c]">Responses</h3>
+                  <button onClick={exportCSV} className="text-xs px-3 py-1.5 rounded-lg bg-[#8d654c] text-white font-semibold hover:bg-[#7a5640] transition-colors">
+                    Export CSV
+                  </button>
+                </div>
+                {entries.length === 0 ? (
+                  <p className="text-sm text-[#8d654c]/40 text-center py-6">No responses yet</p>
+                ) : (
+                  <table className="w-full text-sm">
+                    <thead className="bg-[#faf8f6] text-[#8d654c]/60 text-xs uppercase">
+                      <tr>
+                        <th className="text-left px-4 py-2">UID</th>
+                        <th className="text-left px-4 py-2">Response</th>
+                        <th className="text-left px-4 py-2">Answered</th>
+                        <th className="text-left px-4 py-2">Profile doc</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {entries.map(e => (
+                        <tr key={e.uid} className="border-t border-[#ece5de]">
+                          <td className="px-4 py-2 font-mono text-xs text-[#8d654c]/70">{e.uid}</td>
+                          <td className="px-4 py-2">
+                            <span className={`text-xs font-semibold px-2 py-0.5 rounded-full text-white ${e.response === 'yes' ? 'bg-[#22c55e]' : 'bg-[#ef4444]'}`}>
+                              {e.response === 'yes' ? 'Yes' : 'No'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2 text-[#8d654c]">{e.answeredAt ? e.answeredAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
+                          <td className="px-4 py-2 text-[#8d654c]/60">{e.hasUserDoc ? 'Yes' : 'No'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </>
+          );
+        })()}
 
         {/* ── USERS ────────────────────────────────────────────────────── */}
         {activeTab === 'users' && <UsersTable users={metrics.users} />}
